@@ -2,7 +2,7 @@
 
 把课件、教材和技术文档整理成**能边读边理解的中文学习笔记**：完整承接原材料，在难点附近补上概念解释、推理步骤、案例分析和读图说明。
 
-适合自学课程、阅读英文教材、理解技术文档，以及需要从零基础走通公式、算法或代码的读者。支持以 PDF、DOCX、PPTX 为来源，使用 MinerU 4 的解析结果生成 Markdown 笔记。
+适合自学课程、阅读英文教材、理解技术文档，以及需要从零基础走通公式、算法或代码的读者。支持以 PDF、DOCX、PPTX 以及 EPUB、HTML、OFD、XLSX/CSV/TSV、OpenDocument 等 MinerU 4 原生解析结果为来源生成 Markdown 笔记。
 
 这是供 AI 代理执行的技能。**AI 负责翻译与讲解，配套 Python 脚本负责整理来源、检查遗漏、处理图片和打包交付。** 技能入口是 [SKILL.md](SKILL.md)。
 
@@ -51,7 +51,7 @@
 
 解释树的预测过程时，在首次需要判断分支的位置引入树图，随后沿图中的条件走到叶节点，得出预测结果。比较两个状态时，可并排或连续展示对应图片，并说明变化。
 
-原材料中的有内容图表保留在相关正文附近。整页课件截图可按阅读需要使用；你明确要求全部截图时，会按其阅读用途安排。英文图注及影响理解的图中文字提供中文说明，模糊或存在疑点的内容会回查原文件。
+原材料中的有内容图表保留在相关正文附近，纯装饰图标及无关封面/软件提示默认过滤不进入正文；若 PDF 中的矢量图未被解析切出，可通过配套脚本按页收回原图，不用脆弱的字符画替代。整页课件截图可按阅读需要使用；你明确要求全部截图时，会按其阅读用途安排。英文图注及影响理解的图中文字提供中文说明，模糊或存在疑点的内容会回查原文件。
 
 译文与新增讲解相邻呈现，并保持来源边界可辨认。教学自编例子、额外假设和实质性修正就近说明，不强制每段套用“原文／译文／批注”栏目。
 
@@ -62,11 +62,11 @@
 | 输入 | 支持方式 |
 |---|---|
 | Structured Content | 包含 `pages[].blocks[]` 的新版 JSON；使用 Python 标准库提取 |
-| MiddleJson | `schema=docvortex.middle`；使用已安装 MinerU 4 SDK 的 Python 环境转换 |
-| 原始 PDF / DOCX / PPTX | 先调用你现有的 MinerU 4 环境解析，再生成笔记 |
+| MiddleJson | `schema=docvortex.middle`（Protocol 2.0）；使用已安装 MinerU 4 SDK 的 Python 环境转换（独立 PDF `middle_json.json` 会省略图片字节，优先完整 ZIP） |
+| 原始 PDF / DOCX / PPTX / EPUB / HTML 等 | 先调用你现有的 MinerU 4 环境导出完整 ZIP（如 `mineru-kit parse <file> -o <out.zip> --format zip`），再生成笔记 |
 | 仅 Markdown | 可进行文本伴读；来源定位限于材料中实际可确认的信息 |
 
-建议使用 Python 3.11。可选的 PowerPoint 整页截图工具需要 Windows、Microsoft PowerPoint 和 pywin32。
+建议使用 Python 3.11+。可选的 PPT 整页截图工具支持 Windows（Microsoft PowerPoint + pywin32）或跨平台 LibreOffice + PDF 渲染器。
 
 旧版 `model.json`、`content_list` 和列表式提取数据不适用本技能。原始文件解析使用你已配置的环境，不会自行安装模型或把文档上传到远程解析服务。
 
@@ -120,15 +120,16 @@ git clone https://github.com/maolilup/mineru4-study-notes.git $skillDir
 
 | 脚本 | 用途 |
 |---|---|
-| `extract_document.py` | 从新版 JSON、ZIP 或目录建立带页码与块定位的来源包 |
-| `prepare_sections.py` | 按选定范围准备小节正文与资源清单 |
-| `check_note_coverage.py` | 辅助发现来源缺项、坏链接和标记问题 |
-| `package_notes.py` | 生成便携目录与 ZIP；`--reader-copy` 移除独立的内部来源标记 |
-| `checkpoint_notes.py` | 保存与核对续作位置、待办和文件快照 |
-| `render_slides.py` | 在配置好的 PowerPoint 环境中生成整页截图 |
-| `embed_screenshots.py` | 将同一课件的截图与提取内容关联，生成材料预览 |
+| `extract_document.py` | 从新版 JSON、ZIP 或目录建立带页码与块定位的来源包（支持 `--overwrite`） |
+| `prepare_sections.py` | 按选定范围准备小节正文与资源清单（支持 `--overrides` 排除装饰图与噪声及 `--overwrite`） |
+| `render_pdf_pages.py` | 按页渲染并可选裁剪本地 PDF 为 PNG，收回 MinerU 未切出的矢量图/时序图 |
+| `check_note_coverage.py` | 检查漏内容、漏资源与坏链接；自动放行表头翻译、同节相邻段落合并和同节移图 |
+| `package_notes.py` | 生成便携目录与 ZIP；`--reader-copy` 移除内部标记，支持引用式链接与 `--overwrite` |
+| `checkpoint_notes.py` | 保存与校验续作进度与哈希（支持 `--lightweight` 轻量模式与 `--overwrite`） |
+| `render_slides.py` | 生成 PPT 整页截图（支持 Windows PowerPoint COM 或跨平台 LibreOffice + PDF 渲染） |
+| `embed_screenshots.py` | 将同一课件的截图与提取内容按 `page_idx` 关联，生成核对预览 |
 
-详细说明：[章节组织](references/organization.md) · [讲解方法](references/teaching.md) · [内容检查](references/quality.md) · [交付与续作](references/delivery.md) · [输入契约](references/contract.md)。
+详细说明：[教学与结构指南](references/teaching-and-structure.md) · [提取、检查与交付指南](references/pipeline-and-delivery.md)。
 
 ## 使用边界
 

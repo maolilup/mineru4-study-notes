@@ -5,9 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 from urllib.parse import quote
 
-from extract_document import external, heading_level, safe_relative
+from extract_document import external, format_equation, heading_level, safe_relative
 
 TITLES = {'doc_title', 'paragraph_title', 'title'}
 NOISE = {'header', 'footer', 'page_number', 'index'}
@@ -56,11 +57,14 @@ def resource_hints(block, kind, assets):
     return hints
 
 
-def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource_overrides=None):
+def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource_overrides=None, overwrite=False):
     pack, out = Path(pack).resolve(), Path(out).resolve()
     notes_dir = Path(notes_dir).resolve() if notes_dir is not None else None
     if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty or nonexistent')
+        if not overwrite:
+            raise ValueError('Output directory must be empty or nonexistent (or pass --overwrite)')
+        if out == pack or out.is_relative_to(pack) or pack.is_relative_to(out):
+            raise ValueError('Refusing to overwrite a directory that overlaps with the source pack')
     blocks = read_json(pack / 'blocks.json')
     ids = [b['block_id'] for b in blocks]
     if len(set(ids)) != len(ids):
@@ -71,14 +75,16 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
     if lo >= hi:
         raise ValueError('Start must precede exclusive end')
     overrides = overrides or {}
-    if any(k not in ids or v not in ('heading', 'running_header') for k, v in overrides.items()):
-        raise ValueError('Overrides must map known block IDs to heading or running_header')
+    valid_overrides = ('heading', 'running_header', 'decorative', 'noise')
+    if any(k not in ids or v not in valid_overrides for k, v in overrides.items()):
+        raise ValueError('Overrides must map known block IDs to heading, running_header, decorative, or noise')
     resource_overrides = {} if resource_overrides is None else resource_overrides
     selected = {b['block_id']: b for b in blocks[lo:hi]}
     if not isinstance(resource_overrides, dict):
         raise ValueError('Resource overrides must be an object keyed by block ID')
     for bid, item in resource_overrides.items():
         if (bid not in selected or selected[bid]['type'] in TITLES | NOISE
+                or overrides.get(bid) in ('running_header', 'decorative', 'noise')
                 or not isinstance(item, dict) or not isinstance(item.get('type'), str) or item['type'] not in RESOURCES
                 or any(not isinstance(item.get(k), str) or not item[k].strip() for k in ('reason', 'evidence'))):
             raise ValueError('Resource override requires an in-range content ID, valid resource type, reason and evidence')
@@ -92,7 +98,14 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
     for b in blocks[:hi]:
         bid, kind, content = b['block_id'], b['type'], b.get('content', '')
         disposition = 'noise' if kind in NOISE else 'content'
-        if kind in TITLES:
+        override_val = overrides.get(bid)
+        if override_val in ('decorative', 'noise'):
+            disposition = override_val
+            corrections.append({'block_id': bid, 'action': disposition, 'basis': 'override'})
+        elif kind not in TITLES and override_val == 'running_header':
+            disposition = 'running_header'
+            corrections.append({'block_id': bid, 'action': disposition, 'basis': 'override'})
+        elif kind in TITLES or override_val == 'heading':
             key = normalized(content)
             bbox = b.get('bbox') or []
             top = len(bbox) == 4 and bbox[1] < 0.10
@@ -122,7 +135,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
     for b in chosen:
         bid = b['block_id']
         ancestry, disposition = states[bid]
-        if disposition in ('noise', 'running_header'):
+        if disposition in ('noise', 'running_header', 'decorative'):
             excluded.append({'block_id': bid, 'reason': disposition})
             continue
         owner = ancestry[-1] if ancestry else None
@@ -139,7 +152,10 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
         if b['page_idx'] not in current['pages']:
             current['pages'].append(b['page_idx'])
         effective = resource_overrides.get(bid, {}).get('type', b['type'])
-        expected.append({'block_id': bid, 'type': effective, 'raw_type': b['type'], 'section_file': current['file']})
+        expected_item = {'block_id': bid, 'type': effective, 'raw_type': b['type'], 'section_file': current['file']}
+        if b.get('continues_prev'):
+            expected_item['continues_prev'] = True
+        expected.append(expected_item)
         if bid in resource_overrides:
             correction = resource_overrides[bid]
             corrections.append({'block_id': bid, 'action': 'resource_type_override',
@@ -151,7 +167,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
                            'detail': 'Preserved at source position; page-level attribution, not inferred semantic owner'})
 
     # Only flag adjacent retained code regions crossing pages, not every code example.
-    retained = [b for b in chosen if states[b['block_id']][1] not in ('noise', 'running_header')]
+    retained = [b for b in chosen if states[b['block_id']][1] not in ('noise', 'running_header', 'decorative')]
     for left, right in zip(retained, retained[1:]):
         left_kind = resource_overrides.get(left['block_id'], {}).get('type', left['type'])
         right_kind = resource_overrides.get(right['block_id'], {}).get('type', right['type'])
@@ -188,7 +204,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
             if kind in TITLES:
                 lines.append('#' * min(section['level'], 6) + ' ' + rewrite(content))
             elif kind == 'equation' and content:
-                lines.append('$$\n' + rewrite(content) + '\n$$')
+                lines.append(format_equation(rewrite(content)))
             else:
                 lines.append(rewrite(content))
             if b.get('image_source'):
@@ -221,6 +237,8 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
               'issues': [x for x in issues if x['block_id'] in selected_ids]}
     if notes_dir is not None:
         result['notes_directory'] = os.path.relpath(notes_dir, out).replace('\\', '/')
+    if overwrite and out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     for path, text in rendered.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,12 +254,14 @@ if __name__ == '__main__':
     parser.add_argument('--out', required=True)
     parser.add_argument('--start', required=True, help='Full source block ID, inclusive')
     parser.add_argument('--end', help='Full source block ID, exclusive; omit for document end')
-    parser.add_argument('--overrides', help='JSON mapping block IDs to heading or running_header')
+    parser.add_argument('--overrides', help='JSON mapping block IDs to heading, running_header, decorative, or noise')
     parser.add_argument('--resource-overrides', help='JSON mapping content IDs to reviewed type/reason/evidence')
     parser.add_argument('--notes-dir', help='Final Markdown directory; add ready-to-copy image references to resources.json')
+    parser.add_argument('--overwrite', action='store_true', help='Replace an existing output directory')
     args = parser.parse_args()
     result = prepare(args.pack, args.out, args.start, args.end,
                      read_json(args.overrides) if args.overrides else None, args.notes_dir,
-                     read_json(args.resource_overrides) if args.resource_overrides else None)
+                     read_json(args.resource_overrides) if args.resource_overrides else None,
+                     overwrite=args.overwrite)
     print(json.dumps({'sections': len(result['sections']), 'blocks': len(result['expected']),
                       'corrections': result['corrections'], 'issues': result['issues']}, ensure_ascii=True))

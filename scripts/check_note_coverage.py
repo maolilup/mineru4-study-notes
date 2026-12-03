@@ -8,7 +8,11 @@ import re
 from urllib.parse import unquote, urlsplit
 
 MARKER = re.compile(r'<!--\s*block_id=([^\s>]+)\s*-->')
-LINK = re.compile(r'(!?)\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)')
+LINK = re.compile(r'(!?)\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)')
+PROSE_TYPES = {'text', 'list', 'ref_text', 'page_footnote', 'aside_text'}
+TITLE_TYPES = {'doc_title', 'paragraph_title', 'title'}
+VISUAL_MOVE_TYPES = {'image', 'chart'}
+MERGEABLE_RESOURCE_TYPES = {'code', 'table', 'equation'}
 
 
 def mask_code(text):
@@ -40,6 +44,24 @@ def compact(text):
 
 def has_body(body):
     return bool(re.sub(r'<!--.*?-->', '', body, flags=re.S).strip())
+
+
+def has_prose(body):
+    stripped = re.sub(r'<!--.*?-->', '', body, flags=re.S)
+    stripped = re.sub(r'!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(?:<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\s*\)', '', stripped)
+    stripped = re.sub(r'<img\b[^>]*>', '', stripped, flags=re.I)
+    return bool(stripped.strip())
+
+
+def has_table(body):
+    lower = body.lower()
+    if '<table' in lower and any(tag in lower for tag in ('<tr', '<td', '<th')):
+        return True
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    for idx, line in enumerate(lines):
+        if re.search(r'\|\s*:?-{3,}', line) and idx > 0 and '|' in lines[idx - 1]:
+            return True
+    return False
 
 
 def direct_segments(text):
@@ -78,7 +100,7 @@ def reviewed_layout(index, review):
     canonical = [x['block_id'] for x in index['expected']]
     allowed_order = list(canonical)
     if review is None:
-        return allowed_order, set()
+        return allowed_order, set(), set()
     if isinstance(review, (str, Path)):
         review = json.loads(Path(review).read_text(encoding='utf-8'))
     if not isinstance(review, dict) or review.get('format') != 'mineru4-layout-review/1':
@@ -86,7 +108,8 @@ def reviewed_layout(index, review):
     if review.get('source_id') != index['source_id']:
         raise ValueError('Layout review source_id does not match section pack')
     known, groups, occupied = set(canonical), set(), set()
-    for field in ('merged_blocks', 'order_adjustments'):
+    # Apply order_adjustments first so merged_blocks can reference post-reordering adjacency.
+    for field in ('order_adjustments', 'merged_blocks'):
         records = review.get(field, [])
         if not isinstance(records, list):
             raise ValueError(f'{field} must be an array')
@@ -98,9 +121,10 @@ def reviewed_layout(index, review):
             if (not isinstance(ids, list) or len(ids) < 2 or not all(isinstance(x, str) for x in ids)
                     or len(set(ids)) != len(ids) or not set(ids).issubset(known)):
                 raise ValueError('Layout exception must identify at least two distinct expected block IDs')
-            start = canonical.index(ids[0])
-            if canonical[start:start + len(ids)] != ids:
-                raise ValueError('Layout exception must cover a contiguous range in source order')
+            reference_order = canonical if field == 'order_adjustments' else allowed_order
+            start = reference_order.index(ids[0])
+            if reference_order[start:start + len(ids)] != ids:
+                raise ValueError('Layout exception must cover a contiguous range in source/adjusted order')
             if field == 'merged_blocks':
                 group = tuple(ids)
                 if group in groups:
@@ -115,7 +139,31 @@ def reviewed_layout(index, review):
                     raise ValueError('Order adjustments must not overlap')
                 occupied.update(ids)
                 allowed_order[start:start + len(ids)] = permutation
-    return allowed_order, groups
+    return allowed_order, groups, occupied
+
+
+def is_contiguous_subsequence(items, sequence):
+    if not items or items[0] not in sequence:
+        return False
+    start = sequence.index(items[0])
+    return sequence[start:start + len(items)] == items
+
+
+def is_valid_auto_merge(pending, body, expected, block_type, section_of, non_visual_canonical):
+    if len(pending) < 2 or len(set(pending)) != len(pending) or any(bid not in expected for bid in pending):
+        return False
+    sections = {section_of.get(bid) for bid in pending}
+    if len(sections) != 1:
+        return False
+    types = {block_type.get(bid, '') for bid in pending}
+    if types.issubset(PROSE_TYPES) or types.issubset(TITLE_TYPES):
+        if not has_prose(body):
+            return False
+    elif len(types) == 1 and next(iter(types)) in MERGEABLE_RESOURCE_TYPES:
+        pass
+    else:
+        return False
+    return is_contiguous_subsequence(pending, non_visual_canonical)
 
 
 def check(section_pack, notes, strict=False, layout_review=None):
@@ -126,7 +174,16 @@ def check(section_pack, notes, strict=False, layout_review=None):
     expected = {x['block_id']: x for x in index['expected']}
     if len(expected) != len(index['expected']):
         raise ValueError('Duplicate block IDs in section pack')
-    allowed_order, merge_groups = reviewed_layout(index, layout_review)
+    block_type = {x['block_id']: x.get('type', '') for x in index['expected']}
+    section_of, section_heading = {}, {}
+    for sec_idx, sec in enumerate(index.get('sections', [])):
+        for bid in sec.get('block_ids', []):
+            section_of[bid] = sec_idx
+        sid = sec.get('section_id')
+        if sid in expected and block_type.get(sid) in TITLE_TYPES:
+            section_heading[sec_idx] = sid
+    allowed_order, merge_groups, adjusted_ids = reviewed_layout(index, layout_review)
+    non_visual_allowed = [bid for bid in allowed_order if block_type.get(bid) not in VISUAL_MOVE_TYPES]
     occurrences, broken, missing, review, present = defaultdict(list), [], [], [], []
     # The caller supplies chapter/read order; alphabetical order is not source order.
     files = list(dict.fromkeys(Path(n).resolve() for n in notes))
@@ -149,8 +206,13 @@ def check(section_pack, notes, strict=False, layout_review=None):
                 pending_empty.append(item)
                 continue
             if len(pending) > 1:
-                accepted = tuple(pending) in merge_groups
-                merges.append({'file': str(path), 'block_ids': list(pending), 'reviewed': accepted})
+                reviewed = tuple(pending) in merge_groups
+                auto_ok = (not reviewed and is_valid_auto_merge(
+                    pending, body, expected, block_type, section_of, non_visual_allowed))
+                accepted = reviewed or auto_ok
+                merges.append({'file': str(path), 'block_ids': list(pending),
+                               'reviewed': reviewed, 'accepted': accepted,
+                               'mode': 'reviewed' if reviewed else ('auto_adjacent' if auto_ok else 'unaccepted')})
                 for item in pending_empty:
                     item['reviewed_merge'] = accepted
             pending, pending_empty = [], []
@@ -159,8 +221,42 @@ def check(section_pack, notes, strict=False, layout_review=None):
     outside = sorted(set(occurrences) - set(expected))
     observed = list(dict.fromkeys(bid for bid in direct_order if bid in expected))
     rank = {bid: i for i, bid in enumerate(allowed_order)}
+    non_visual_observed = [bid for bid in observed if block_type.get(bid) not in VISUAL_MOVE_TYPES]
     order_issues = [{'previous': left, 'current': right}
-                    for left, right in zip(observed, observed[1:]) if rank[left] > rank[right]]
+                    for left, right in zip(non_visual_observed, non_visual_observed[1:]) if rank[left] > rank[right]]
+    same_section_image_moves = []
+    obs_pos = {bid: i for i, bid in enumerate(observed)}
+    for pos, bid in enumerate(observed):
+        if block_type.get(bid) not in VISUAL_MOVE_TYPES:
+            continue
+        if bid in adjusted_ids:
+            if pos > 0 and rank[observed[pos - 1]] > rank[bid]:
+                order_issues.append({'previous': observed[pos - 1], 'current': bid})
+            continue
+        sec = section_of.get(bid)
+        heading = section_heading.get(sec)
+        violation = False
+        if heading is not None and heading in obs_pos and obs_pos[heading] > pos:
+            order_issues.append({'previous': bid, 'current': heading,
+                                 'reason': 'visual block placed before its section heading'})
+            violation = True
+        prev_nv = next((observed[j] for j in range(pos - 1, -1, -1)
+                        if block_type.get(observed[j]) not in VISUAL_MOVE_TYPES), None)
+        next_nv = next((observed[j] for j in range(pos + 1, len(observed))
+                        if block_type.get(observed[j]) not in VISUAL_MOVE_TYPES), None)
+        if prev_nv is not None and sec is not None and section_of.get(prev_nv, -1) > sec:
+            order_issues.append({'previous': prev_nv, 'current': bid,
+                                 'reason': 'visual block moved to a later section'})
+            violation = True
+        if next_nv is not None and sec is not None and section_of.get(next_nv, 10**9) < sec:
+            order_issues.append({'previous': bid, 'current': next_nv,
+                                 'reason': 'visual block moved to an earlier section'})
+            violation = True
+        if not violation:
+            moved = (any(rank[observed[j]] > rank[bid] for j in range(pos))
+                     or any(rank[observed[j]] < rank[bid] for j in range(pos + 1, len(observed))))
+            if moved:
+                same_section_image_moves.append({'block_id': bid, 'section_index': sec, 'type': block_type.get(bid)})
     for bid, block in expected.items():
         entries = occurrences.get(bid, [])
         if not entries:
@@ -168,7 +264,7 @@ def check(section_pack, notes, strict=False, layout_review=None):
             continue
         resource = resources.get(bid)
         if not resource:
-            if any(has_body(body) for _, body in entries):
+            if any(has_prose(body) for _, body in entries):
                 present.append(bid)
             else:
                 missing.append({'block_id': bid, 'reason': 'marker without content'})
@@ -203,33 +299,38 @@ def check(section_pack, notes, strict=False, layout_review=None):
         image_ok = bool(paths or urls) and paths.issubset(matched_paths) and urls.issubset(found_urls)
         content = resource.get('content', '')
         kind = resource['type']
-        # Require actual math/code/table syntax; a nearby reference number is insufficient.
+        # Require actual non-empty math/code/table syntax; a nearby reference number is insufficient.
         if kind == 'equation':
-            regions = [m.group(1) for _, body in entries for m in re.finditer(r'\$\$(.*?)\$\$', body, re.S)]
-            regions += [m.group(1) for _, body in entries for m in re.finditer(r'\\\[(.*?)\\\]', body, re.S)]
+            regions = [m.group(1) for _, body in entries for m in re.finditer(r'\$\$(.*?)\$\$', body, re.S) if m.group(1).strip()]
+            regions += [m.group(1) for _, body in entries for m in re.finditer(r'\\\[(.*?)\\\]', body, re.S) if m.group(1).strip()]
         elif kind == 'code':
-            regions = [m.group(0) for _, body in entries for m in re.finditer(r'```[^\n]*\n.*?```', body, re.S)]
+            regions = [m.group(0) for _, body in entries
+                       for m in re.finditer(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n(.*?)^[ \t]*\1[ \t]*$', body)
+                       if m.group(2).strip()]
         elif kind == 'table':
-            regions = [body for _, body in entries if '<table' in body.lower() or re.search(r'\|\s*:?-{3,}', body)]
+            regions = [body for _, body in entries if has_table(body)]
         else:
             regions = []
         exact = bool(content.strip()) and any(compact(content) in compact(region) for region in regions)
         if image_ok or exact:
             present.append(bid)
         elif regions:
-            review.append({'block_id': bid, 'reason': 'representation differs; review content/OCR correction'})
+            present.append(bid)
+            review.append({'block_id': bid, 'type': kind,
+                           'reason': 'representation differs; review content/translation/OCR correction'})
         else:
             missing.append({'block_id': bid, 'reason': 'resource marker without matching image or material region'})
     duplicates = [bid for bid, entries in occurrences.items() if len(entries) > 1]
     unreviewed_empty = [item for item in empty if not item['reviewed_merge']]
     structural_issues = bool(duplicates or order_issues or unreviewed_empty)
-    failed = bool(missing or review or broken or outside or (strict and structural_issues))
+    failed = bool(missing or broken or outside or (strict and structural_issues))
     return {'scope': {'start': index['start'], 'end_exclusive': index['end_exclusive']},
             'source_id': index['source_id'], 'notes_in_reading_order': [str(p) for p in files],
             'expected_blocks': len(expected), 'material_present': len(present),
             'missing': missing, 'needs_review': review, 'broken_links': broken,
             'out_of_scope': outside, 'duplicate_markers': duplicates,
-            'source_order_issues': order_issues, 'empty_direct_bodies': empty,
+            'source_order_issues': order_issues, 'same_section_image_moves': same_section_image_moves,
+            'empty_direct_bodies': empty,
             'adjacent_merges': merges, 'asset_matches': asset_matches,
             'resource_anomalies': [x for x in index.get('issues', []) if x.get('kind', '').startswith('resource_')],
             'strict': strict, 'check_passed': not failed,

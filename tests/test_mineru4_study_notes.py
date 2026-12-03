@@ -18,6 +18,7 @@ import embed_screenshots as emb
 import extract_document as ext
 import package_notes as pkg
 import prepare_sections as prep
+import render_pdf_pages as rpdf
 import render_slides as rslides
 
 PNG_1X1 = (
@@ -697,6 +698,84 @@ class UpstreamCompatAndPackagingTests(unittest.TestCase):
         pkg_res = pkg.package([note], out_del, self.root / 'ppt_portable.json',
                               sections=sec, reader_copy=True)
         self.assertEqual(len(pkg_res['images']), 1)
+
+    def test_decorative_and_noise_overrides_exclude_junk_icons_and_cover_metadata(self):
+        in_json = self.root / 'clean_slide.json'
+        (self.root / 'icon.png').write_bytes(PNG_1X1)
+        (self.root / 'diagram.png').write_bytes(PNG_1X1_ALT)
+        in_json.write_text(json.dumps({
+            'is_full_document': True,
+            'pages': [{
+                'page_idx': 0,
+                'blocks': [
+                    {'type': 'doc_title', 'level': 1, 'content': '主讲人：示例教师'},
+                    {'type': 'text', 'content': '正常使用填空题需3.0以上版本雨课堂'},
+                    {'type': 'image', 'content': '', 'image_source': 'icon.png'},
+                    {'type': 'paragraph_title', 'level': 1, 'content': '1.1 操作系统目标'},
+                    {'type': 'text', 'content': '操作系统提高资源利用率并方便用户使用。'},
+                    {'type': 'image', 'content': '', 'image_source': 'diagram.png'},
+                ],
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        pack = self.root / 'clean_pack'
+        ext.extract(in_json, pack)
+        blocks = json.loads((pack / 'blocks.json').read_text(encoding='utf-8'))
+        overrides = {
+            blocks[0]['block_id']: 'noise',
+            blocks[1]['block_id']: 'noise',
+            blocks[2]['block_id']: 'decorative',
+        }
+        sec = self.root / 'clean_sec'
+        notes_dir = self.root / 'clean_notes'
+        notes_dir.mkdir()
+        # Conflicting resource_overrides on an excluded decorative block must fail
+        with self.assertRaises(ValueError):
+            prep.prepare(
+                pack, sec, blocks[0]['block_id'], None,
+                overrides=overrides,
+                resource_overrides={blocks[2]['block_id']: {'type': 'chart', 'reason': 'x', 'evidence': 'y'}},
+                notes_dir=notes_dir,
+            )
+        sec_data = prep.prepare(pack, sec, blocks[0]['block_id'], None, overrides=overrides, notes_dir=notes_dir)
+        self.assertEqual(
+            [(x['block_id'], x['reason']) for x in sec_data['excluded']],
+            [(blocks[0]['block_id'], 'noise'), (blocks[1]['block_id'], 'noise'), (blocks[2]['block_id'], 'decorative')],
+        )
+        self.assertEqual([x['block_id'] for x in sec_data['expected']],
+                         [blocks[3]['block_id'], blocks[4]['block_id'], blocks[5]['block_id']])
+        resources = json.loads((sec / 'resources.json').read_text(encoding='utf-8'))
+        self.assertEqual([r['block_id'] for r in resources], [blocks[5]['block_id']])
+
+        img_md = resources[0]['note_images'][0]['markdown']
+        note = notes_dir / 'ch1.md'
+        note.write_text(
+            f'<!-- block_id={blocks[3]["block_id"]} -->\n## 1.1 操作系统目标\n\n'
+            f'<!-- block_id={blocks[4]["block_id"]} -->\n操作系统提高资源利用率并方便用户使用。\n\n'
+            f'<!-- block_id={blocks[5]["block_id"]} -->\n{img_md}\n',
+            encoding='utf-8',
+        )
+        report = cov.check(sec, [note], strict=True)
+        self.assertTrue(report['check_passed'], json.dumps(report, ensure_ascii=False))
+        self.assertEqual(report['missing'], [])
+
+    def test_render_pdf_pages_parsing_and_validation(self):
+        self.assertEqual(rpdf.parse_pages('6, 26, 10-12, 6'), [6, 26, 10, 11, 12])
+        for bad in ('', '0', '5-2', 'abc', '1-2-3'):
+            with self.assertRaises(ValueError):
+                rpdf.parse_pages(bad)
+        self.assertEqual(rpdf.parse_crop('0.05, 0.2, 0.95, 0.9'), (0.05, 0.2, 0.95, 0.9))
+        self.assertIsNone(rpdf.parse_crop(None))
+        for bad_crop in ('0.1,0.2,0.3', '0.5,0.2,0.4,0.9', '-0.1,0,1,1', '0,0,1.2,1'):
+            with self.assertRaises(ValueError):
+                rpdf.parse_crop(bad_crop)
+        fake_pdf = self.root / 'sample.pdf'
+        fake_pdf.write_bytes(b'%PDF-1.4\n')
+        with self.assertRaises(ValueError):
+            rpdf.render_pages(self.root / 'missing.pdf', '1', self.root / 'out')
+        with self.assertRaises(ValueError):
+            rpdf.render_pages(fake_pdf, '1', self.root / 'out', dpi=10)
+        with self.assertRaises(ValueError):
+            rpdf.render_pages(fake_pdf, '1', self.root, overwrite=True)
 
 
 if __name__ == '__main__':

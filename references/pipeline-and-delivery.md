@@ -1,6 +1,6 @@
 # 提取、检查与交付指南
 
-本指南说明 MinerU 4 输入契约、配套脚本参数、覆盖检查规则、便携交付、工作快照与 PPT 截图工具。所有核心脚本仅使用 Python 标准库（仅 `MiddleJson` 转换需已安装的 MinerU 4 SDK，`render_slides.py` 需 PowerPoint COM 或 LibreOffice）。
+本指南说明 MinerU 4 输入契约、配套脚本参数、覆盖检查规则、便携交付、工作快照与 PDF/PPT 原图收回工具。所有核心脚本仅使用 Python 标准库（仅 `MiddleJson` 转换需已安装的 MinerU 4 SDK，`render_pdf_pages.py` 需 `pypdfium2` / PyMuPDF / `pdftoppm`，`render_slides.py` 需 PowerPoint COM 或 LibreOffice）。
 
 ---
 
@@ -41,8 +41,11 @@ python <skill-dir>/scripts/prepare_sections.py --pack <pack-dir> --start <start-
 ```
 
 - 生成 `sections.json`（格式 `mineru4-section-pack/1`，保留源块的 `continues_prev` 续段标记）、`sections/001.md` 等有序供料文件，以及 `resources.json`（传 `--notes-dir` 时自动为每条资源计算相对写作目录的 `note_images[].markdown`）。
-- **页眉去重与 `--overrides`**：重复标题仅在同时满足“已出现、当前祖先、位于页顶 `bbox[1] < 0.10`、存在同名 `header` 块”时自动归为 `running_header`；其余重复标题保留并提示 `ambiguous_title`，可传 `--overrides` JSON（`{"<block_id>": "heading" | "running_header"}`）明确修正。
-- **资源异常与 `--resource-overrides`**：`sections.json` 的 `issues` 会提示表注/类型冲突、公式混代码语法、无围栏代码、跨页相邻代码及空资源。回看原页后可传 `--resource-overrides` JSON 修正供料分类（目标限于 `image`/`chart`/`equation`/`code`/`table`，每项提供 `type`、`reason`、`evidence`）。
+- **页眉去重与噪声/装饰图排除（`--overrides`）**：重复标题仅在同时满足“已出现、当前祖先、位于页顶 `bbox[1] < 0.10`、存在同名 `header` 块”时自动归为 `running_header`；其余重复标题保留并提示 `ambiguous_title`。可传 `--overrides` JSON（`{"<block_id>": "heading" | "running_header" | "decorative" | "noise"}`）显式修正：
+  - `heading` / `running_header`：强制认定为小节标题或重复页眉（后者可用于标题块与普通文本行）；
+  - `decorative`：纯装饰图标、校徽、问号小人、重复标题/人名切块、箭头碎片等无关图片块，排除后不计入 `expected` 与 `resources.json`；
+  - `noise`：封面/页眉中的学校、主讲人姓名、班级代码、教学软件版本提示（如雨课堂提示）等无关文本或封面标题，排除后不进入正文也不触发覆盖检查缺漏。
+- **资源异常与 `--resource-overrides`**：`sections.json` 的 `issues` 会提示表注/类型冲突、公式混代码语法、无围栏代码、跨页相邻代码及空资源。回看原页后可传 `--resource-overrides` JSON 修正供料分类（目标限于 `image`/`chart`/`equation`/`code`/`table`，每项提供 `type`、`reason`、`evidence`；不可与已排除的 `running_header`/`decorative`/`noise` 块冲突）。
 
 ---
 
@@ -99,7 +102,22 @@ python <skill-dir>/scripts/checkpoint_notes.py verify --checkpoint <work/ckpt> -
 
 ---
 
-## 六、PPT 整页截图与关联 (`render_slides.py` / `embed_screenshots.py`)
+## 六、PDF 原图收回与 PPT 整页截图 (`render_pdf_pages.py` / `render_slides.py` / `embed_screenshots.py`)
+
+### 收回 PDF 漏切矢量图 (`render_pdf_pages.py`)
+
+当 MinerU（如 `flash` 模式）未把 PDF 页面中的矢量流程图、结构图或时序图单独切出时，直接收回原页清晰 PNG（不要手绘脆弱的 ASCII 字符画）：
+
+```powershell
+python <skill-dir>/scripts/render_pdf_pages.py --pdf <source.pdf> --pages 6,26 --out <work/recovered_pages> --dpi 150 [--crop 0.04,0.18,0.96,0.92] [--notes-dir <work/notes>] [--overwrite]
+```
+
+- `--pages` 接受 1 基页码列表或区间（如 `6,26`、`10-12`），输出 `page_026.png` 及清单 `pages.json`。
+- `--crop x0,y0,x1,y1` 可选（归一化 `[0, 1]` 坐标，需 Pillow），用于裁去页眉页脚只保留图示区域。
+- `--notes-dir` 会自动在 `pages.json` 中生成可直接复制进核对稿的相对 Markdown 图片链接；后续运行 `package_notes.py` 时会自动将其一并拷贝到交付目录的 `images/`。
+- 后端默认按 `pypdfium2`（MinerU 4 环境已自带）→ `PyMuPDF` → `pdftoppm` 自动选择。
+
+### PPT 整页截图与关联 (`render_slides.py` / `embed_screenshots.py`)
 
 ```powershell
 python <skill-dir>/scripts/render_slides.py --src <deck.pptx> --out <work/screenshots/deck> --dpi 120 [--backend auto|powerpoint|libreoffice] [--overwrite]
@@ -115,6 +133,6 @@ python <skill-dir>/scripts/embed_screenshots.py --pack <source-pack> --screensho
 
 机械脚本只负责发现缺项、坏链接与结构异常，最终交付仍需区分并确认四件事（工作记录留在工作目录，不写入成品正文）：
 1. **结构覆盖**：定稿核对稿已过 `check_note_coverage.py --strict`，阅读稿由其经 `--reader-copy` 生成且无残留内部标记。
-2. **资源一致**：核查报告中的 `needs_review`、`resource_anomalies` 与本地/ZIP 图片引用。
+2. **资源与视觉洁净**：核查报告中的 `needs_review`、`resource_anomalies` 与本地/ZIP 图片引用；确认已过滤无关机构/主讲人/教学软件提示与装饰图标，无空格对齐的 ASCII 字符画，缺切的矢量原图已收回，标题与提示无 `（伴读总结）` 等多余括号元标签。
 3. **来源复读**：对照原小节确认条件、例子、公式、代码与脚注未漏译或失真（仅抽查时如实标出抽查范围）。
 4. **讲解复读**：按选定档位通读核心知识点，确认图文在推理步骤中有效衔接、决定结果的中间过程与原文结论连通。

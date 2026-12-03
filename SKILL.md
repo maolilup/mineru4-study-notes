@@ -11,7 +11,8 @@ description: 从 MinerU 4 的 Structured Content 或 MiddleJson（JSON/ZIP，pag
 
 - **原文是主体，AI 辅助理解**：英文材料在正文只保留完整中文译文（保留条件、数值、例子、脚注和论证过程，不缩成摘要，不重复附英文原段）；代码、公式、标识符和必要英文术语保持原样；中文材料保留原文。用户明确要求提纲或摘要时按其要求执行。
 - **按知识结构组织，不按解析碎片切段**：恢复原文章节编号与阅读单元，跨页的同一知识点、案例或推导连续呈现。页码与 `block_id` 用于定位来源，不决定成品的标题或段落边界。
-- **成品保持干净**：阅读稿只呈现学习内容、必要页码/章节定位及影响理解的内容疑点；核对稿、覆盖报告与快照放在独立工作目录。
+- **成品保持干净**：阅读稿只呈现学习内容与必要章节/页码定位；核对稿、覆盖报告与快照放在独立工作目录。默认过滤封面/页眉中的机构、校徽、校训、主讲人姓名、班级代码、教学平台提示（如雨课堂版本提示）与纯装饰图标/碎片（用户明确要求保留署名或封面时除外）；不泄露“供来源对照”“解析未切出整图”等内部处理措辞，不在标题或提示后加 `（伴读总结）`、`（伴读补充）`、`（检验是否真正听懂）` 等多余括号元标签。
+- **缺图收回原图，禁用字符画**：禁止使用空格对齐的 ASCII/字符画（如 `┌─┐`、`[====]`、中英文混排时间轴），避免更换字体或渲染器后错位崩坏。原 PDF/PPTX 存在矢量图或时序图而 MinerU 未切出时，用 `render_pdf_pages.py`（或 `render_slides.py`）收回清晰原图；补充说明改用 Markdown 表格、编号步骤或简洁 Mermaid。
 
 ## 必读参考
 
@@ -32,9 +33,9 @@ description: 从 MinerU 4 的 Structured Content 或 MiddleJson（JSON/ZIP，pag
 纯 Markdown 输入直接做文本伴读，不运行块定位脚本，也不伪造来源编号。结构化来源按以下步骤执行：
 
 1. **提取来源**：用 `extract_document.py` 建立来源包（已有合格包直接复用），读 `manifest.json` 和 `headings.json` 确认文档身份、页数、图片数与 warnings，不一次加载全本 `reading.md` / `blocks.json`。
-2. **准备小节**：确定起止 `block_id`（结束块不含），运行 `prepare_sections.py --notes-dir <work-notes-dir>`。先看 `sections.json` 的标题边界与资源异常；经原页核对确需修正时传 `--overrides` / `--resource-overrides` 并加 `--overwrite` 重新生成。
+2. **准备小节与清理噪声**：确定起止 `block_id`（结束块不含），运行 `prepare_sections.py --notes-dir <work-notes-dir>`。写作前先查看 `sections.json` 的标题边界、资源异常及提取出的图片：将重复页眉、无关封面/机构/主讲人信息、教学平台提示以及纯装饰图标/切片（问号小人、校徽、箭头碎片、重复标题切块等）通过 `--overrides`（`running_header` / `decorative` / `noise`）排除，必要时配合 `--resource-overrides` 加 `--overwrite` 重跑，不把废图塞进正文或折叠块。
 3. **三档摸底提问**：按上方前置条件提问、等待回答并定档。
-4. **逐节写出核对稿**：按小节供料和 `resources.json` 写作。内部核对稿在来源内容前放 `<!-- block_id=完整编号 -->`；合并同节相邻碎段、列表、代码或表格时连续放置多个标记共享正文。图片使用 `resources.json` 的 `note_images[].markdown` 并翻译图注，放在实际需要读图的推理步骤中（不要堆在节首或节末）。
+4. **逐节写出核对稿**：按小节供料和 `resources.json` 写作。内部核对稿在来源内容前放 `<!-- block_id=完整编号 -->`；合并同节相邻碎段、列表、代码或表格时连续放置多个标记共享正文。图片使用 `resources.json` 的 `note_images[].markdown` 并翻译图注，放在实际需要读图的推理步骤中（不要堆在节首或节末）；若原 PDF 矢量图未被 MinerU 切出，用 `render_pdf_pages.py`（可配 `--crop`）收回原图直接嵌入，禁用字符画。标题与提示只写实质主题，不加 `（伴读总结）` 等元标签。
 5. **逐节复读与检查**：运行 `check_note_coverage.py --strict`，确保无漏内容、漏资源、坏链接、越界、重复标记或跨节乱序。翻译表头/合理改写产生的 `needs_review`、同节相邻段落合并及同节内移动图片均自动放行，只需结合报告人工复读译文与讲解。长任务中断前可用 `checkpoint_notes.py create` 保存进度。
 6. **打包阅读稿交付**：定稿核对稿通过检查后，运行 `package_notes.py --reader-copy` 生成便携目录（及可选 ZIP），自动移除内部 `block_id`/`page_idx` 标记并将实际引用的图片复制到旁置 `images/`。抽查阅读稿排版与链接后，简短回复交付路径、覆盖范围及未解决项。
 
@@ -45,8 +46,11 @@ mineru-kit parse <source-file> -o <out.zip> --format zip
 # 1. 提取来源包（在技能目录外执行时使用脚本绝对路径）
 python <skill-dir>/scripts/extract_document.py --src <JSON_OR_ZIP_OR_DIR> --out <work/_src/doc>
 
-# 2. 准备本次范围的小节供料
+# 2. 准备本次范围的小节供料（如需排除无关信息/装饰图，传 --overrides 并加 --overwrite）
 python <skill-dir>/scripts/prepare_sections.py --pack <work/_src/doc> --start <start-id> --end <end-id> --out <work/sec> --notes-dir <work/notes>
+
+# 2b. 若原 PDF 含矢量图/时序图未被 MinerU 切出，按页收回原图（可选 --crop 裁去页眉页脚）
+python <skill-dir>/scripts/render_pdf_pages.py --pdf <source.pdf> --pages 26 --out <work/recovered_pages> --notes-dir <work/notes>
 
 # 3. 严格覆盖检查（按章节阅读顺序显式列出核对稿）
 python <skill-dir>/scripts/check_note_coverage.py --sections <work/sec> --notes <work/notes/ch1.md> --strict --report <work/coverage.json>
@@ -60,4 +64,4 @@ python <skill-dir>/scripts/package_notes.py --notes <work/notes/ch1.md> --sectio
 - **优先完整 ZIP / Structured Content**（`pages[].blocks[]`，无 `schema`，仅需 Python 标准库）。
 - **MiddleJson**（`schema=docvortex.middle`，Protocol 2.0）需用装有 MinerU 4 SDK 的 Python 运行同一命令；独立导出的 PDF `middle_json.json` 会省略 `image_base64`，若缺图脚本会在 `manifest.json` 告警。
 - 同目录同时存在 Structured Content 与 MiddleJson（含带前缀命名）时自动优先 Structured Content；`docvortex.model` 自动跳过；`mineru parse --json` 的 CLI 响应不是 MiddleJson，脚本会直接报错提示改用 `mineru-kit parse --format zip`。
-- PPTX 需要整页截图时，使用 `render_slides.py`（支持 Windows PowerPoint COM 或跨平台 LibreOffice + PDF 渲染）及 `embed_screenshots.py` 按 `page_idx` 关联。
+- PDF 原页矢量图未切出时用 `render_pdf_pages.py` 按页收回（优先复用 MinerU 4 自带的 `pypdfium2`）；PPTX 需要整页截图时，使用 `render_slides.py`（支持 Windows PowerPoint COM 或跨平台 LibreOffice + PDF 渲染）及 `embed_screenshots.py` 按 `page_idx` 关联。

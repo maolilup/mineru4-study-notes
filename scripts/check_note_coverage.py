@@ -8,7 +8,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 MARKER = re.compile(r'<!--\s*block_id=([^\s>]+)\s*-->')
-LINK = re.compile(r'(!?)\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)')
+LINK = re.compile(r'(!?)\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)')
 PROSE_TYPES = {'text', 'list', 'ref_text', 'page_footnote', 'aside_text'}
 TITLE_TYPES = {'doc_title', 'paragraph_title', 'title'}
 VISUAL_MOVE_TYPES = {'image', 'chart'}
@@ -48,7 +48,7 @@ def has_body(body):
 
 def has_prose(body):
     stripped = re.sub(r'<!--.*?-->', '', body, flags=re.S)
-    stripped = re.sub(r'!\[[^\]]*\]\(\s*(?:<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\s*\)', '', stripped)
+    stripped = re.sub(r'!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(?:<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\s*\)', '', stripped)
     stripped = re.sub(r'<img\b[^>]*>', '', stripped, flags=re.I)
     return bool(stripped.strip())
 
@@ -108,7 +108,8 @@ def reviewed_layout(index, review):
     if review.get('source_id') != index['source_id']:
         raise ValueError('Layout review source_id does not match section pack')
     known, groups, occupied = set(canonical), set(), set()
-    for field in ('merged_blocks', 'order_adjustments'):
+    # Apply order_adjustments first so merged_blocks can reference post-reordering adjacency.
+    for field in ('order_adjustments', 'merged_blocks'):
         records = review.get(field, [])
         if not isinstance(records, list):
             raise ValueError(f'{field} must be an array')
@@ -120,9 +121,10 @@ def reviewed_layout(index, review):
             if (not isinstance(ids, list) or len(ids) < 2 or not all(isinstance(x, str) for x in ids)
                     or len(set(ids)) != len(ids) or not set(ids).issubset(known)):
                 raise ValueError('Layout exception must identify at least two distinct expected block IDs')
-            start = canonical.index(ids[0])
-            if canonical[start:start + len(ids)] != ids:
-                raise ValueError('Layout exception must cover a contiguous range in source order')
+            reference_order = canonical if field == 'order_adjustments' else allowed_order
+            start = reference_order.index(ids[0])
+            if reference_order[start:start + len(ids)] != ids:
+                raise ValueError('Layout exception must cover a contiguous range in source/adjusted order')
             if field == 'merged_blocks':
                 group = tuple(ids)
                 if group in groups:
@@ -180,9 +182,8 @@ def check(section_pack, notes, strict=False, layout_review=None):
         sid = sec.get('section_id')
         if sid in expected and block_type.get(sid) in TITLE_TYPES:
             section_heading[sec_idx] = sid
-    canonical = [x['block_id'] for x in index['expected']]
-    non_visual_canonical = [bid for bid in canonical if block_type.get(bid) not in VISUAL_MOVE_TYPES]
     allowed_order, merge_groups, adjusted_ids = reviewed_layout(index, layout_review)
+    non_visual_allowed = [bid for bid in allowed_order if block_type.get(bid) not in VISUAL_MOVE_TYPES]
     occurrences, broken, missing, review, present = defaultdict(list), [], [], [], []
     # The caller supplies chapter/read order; alphabetical order is not source order.
     files = list(dict.fromkeys(Path(n).resolve() for n in notes))
@@ -207,7 +208,7 @@ def check(section_pack, notes, strict=False, layout_review=None):
             if len(pending) > 1:
                 reviewed = tuple(pending) in merge_groups
                 auto_ok = (not reviewed and is_valid_auto_merge(
-                    pending, body, expected, block_type, section_of, non_visual_canonical))
+                    pending, body, expected, block_type, section_of, non_visual_allowed))
                 accepted = reviewed or auto_ok
                 merges.append({'file': str(path), 'block_ids': list(pending),
                                'reviewed': reviewed, 'accepted': accepted,

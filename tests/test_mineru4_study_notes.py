@@ -630,6 +630,74 @@ class UpstreamCompatAndPackagingTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(report['check_passed'])
 
+    def test_nested_brackets_in_image_alt_and_merge_after_order_adjustment_and_text_override(self):
+        in_json = self.root / 'ppt_edge.json'
+        img_file = self.root / 'fig.png'
+        img_file.write_bytes(PNG_1X1)
+        in_json.write_text(json.dumps({
+            'is_full_document': True,
+            'pages': [{
+                'page_idx': 0,
+                'blocks': [
+                    {'type': 'paragraph_title', 'level': 1, 'content': '1.2 发展过程'},
+                    {'type': 'text', 'content': '重复页眉文字'},
+                    {'type': 'text', 'content': '手工'},
+                    {'type': 'text', 'content': '中间列'},
+                    {'type': 'text', 'content': '操作阶段'},
+                    {'type': 'image', 'content': '', 'image_source': 'fig.png'},
+                ],
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        pack = self.root / 'ppt_pack'
+        ext.extract(in_json, pack)
+        blocks = json.loads((pack / 'blocks.json').read_text(encoding='utf-8'))
+        # Exclude repeated header misclassified as text via --overrides
+        sec = self.root / 'ppt_sec'
+        notes_dir = self.root / 'ppt_notes'
+        notes_dir.mkdir()
+        prep.prepare(pack, sec, blocks[0]['block_id'], None,
+                     overrides={blocks[1]['block_id']: 'running_header'}, notes_dir=notes_dir)
+        sec_data = json.loads((sec / 'sections.json').read_text(encoding='utf-8'))
+        self.assertEqual([x['block_id'] for x in sec_data['excluded']], [blocks[1]['block_id']])
+
+        res = {r['block_id']: r for r in json.loads((sec / 'resources.json').read_text(encoding='utf-8'))}
+        img_path = res[blocks[5]['block_id']]['note_images'][0]['path']
+        # Reorder blocks[2], blocks[4] adjacent via order_adjustments and merge them;
+        # use nested square brackets inside image alt text.
+        layout = self.root / 'layout.json'
+        layout.write_text(json.dumps({
+            'format': 'mineru4-layout-review/1',
+            'source_id': sec_data['source_id'],
+            'order_adjustments': [{
+                'source_order': [blocks[2]['block_id'], blocks[3]['block_id'], blocks[4]['block_id']],
+                'note_order': [blocks[2]['block_id'], blocks[4]['block_id'], blocks[3]['block_id']],
+                'reason': '还原竖排文字顺序',
+                'evidence': '对照原页左列与中列排版',
+            }],
+            'merged_blocks': [{
+                'block_ids': [blocks[2]['block_id'], blocks[4]['block_id']],
+                'reason': '合并重排后相邻的竖排文字',
+                'evidence': '同属第一列手工操作阶段',
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        note = notes_dir / 'ch.md'
+        note.write_text(
+            f'<!-- block_id={blocks[0]["block_id"]} -->\n## 1.2 发展过程\n\n'
+            f'<!-- block_id={blocks[2]["block_id"]} -->\n<!-- block_id={blocks[4]["block_id"]} -->\n手工操作阶段。\n\n'
+            f'<!-- block_id={blocks[3]["block_id"]} -->\n中间列说明。\n\n'
+            f'<!-- block_id={blocks[5]["block_id"]} -->\n'
+            f'![演进图[多道批处理/分时]](<{img_path}>)\n',
+            encoding='utf-8',
+        )
+        report = cov.check(sec, [note], strict=True, layout_review=layout)
+        self.assertTrue(report['check_passed'], json.dumps(report, ensure_ascii=False))
+        self.assertEqual(report['missing'], [])
+        # Also verify package_notes handles nested brackets in alt text cleanly
+        out_del = self.root / 'ppt_delivery'
+        pkg_res = pkg.package([note], out_del, self.root / 'ppt_portable.json',
+                              sections=sec, reader_copy=True)
+        self.assertEqual(len(pkg_res['images']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

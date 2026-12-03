@@ -96,7 +96,10 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
     for b in blocks[:hi]:
         bid, kind, content = b['block_id'], b['type'], b.get('content', '')
         disposition = 'noise' if kind in NOISE else 'content'
-        if kind in TITLES:
+        if kind not in TITLES and overrides.get(bid) == 'running_header':
+            disposition = 'running_header'
+            corrections.append({'block_id': bid, 'action': disposition, 'basis': 'override'})
+        if kind in TITLES or overrides.get(bid) == 'heading':
             key = normalized(content)
             bbox = b.get('bbox') or []
             top = len(bbox) == 4 and bbox[1] < 0.10

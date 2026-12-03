@@ -66,7 +66,7 @@
 | 原始 PDF / DOCX / PPTX / EPUB / HTML 等 | 先调用你现有的 MinerU 4 环境导出完整 ZIP（如 `mineru-kit parse <file> -o <out.zip> --format zip`），再生成笔记 |
 | 仅 Markdown | 可进行文本伴读；来源定位限于材料中实际可确认的信息 |
 
-建议使用 Python 3.11。可选的 PowerPoint 整页截图工具需要 Windows、Microsoft PowerPoint 和 pywin32。
+建议使用 Python 3.11+。可选的 PPT 整页截图工具支持 Windows（Microsoft PowerPoint + pywin32）或跨平台 LibreOffice + PDF 渲染器。
 
 旧版 `model.json`、`content_list` 和列表式提取数据不适用本技能。原始文件解析使用你已配置的环境，不会自行安装模型或把文档上传到远程解析服务。
 
@@ -120,15 +120,15 @@ git clone https://github.com/maolilup/mineru4-study-notes.git $skillDir
 
 | 脚本 | 用途 |
 |---|---|
-| `extract_document.py` | 从新版 JSON、ZIP 或目录建立带页码与块定位的来源包 |
-| `prepare_sections.py` | 按选定范围准备小节正文与资源清单 |
-| `check_note_coverage.py` | 辅助发现来源缺项、坏链接和标记问题 |
-| `package_notes.py` | 生成便携目录与 ZIP；`--reader-copy` 移除独立的内部来源标记 |
-| `checkpoint_notes.py` | 保存与核对续作位置、待办和文件快照 |
-| `render_slides.py` | 在配置好的 PowerPoint 环境中生成整页截图 |
-| `embed_screenshots.py` | 将同一课件的截图与提取内容关联，生成材料预览 |
+| `extract_document.py` | 从新版 JSON、ZIP 或目录建立带页码与块定位的来源包（支持 `--overwrite`） |
+| `prepare_sections.py` | 按选定范围准备小节正文与资源清单（支持 `--overwrite`） |
+| `check_note_coverage.py` | 检查漏内容、漏资源与坏链接；自动放行表头翻译、同节相邻段落合并和同节移图 |
+| `package_notes.py` | 生成便携目录与 ZIP；`--reader-copy` 移除内部标记，支持引用式链接与 `--overwrite` |
+| `checkpoint_notes.py` | 保存与校验续作进度与哈希（支持 `--lightweight` 轻量模式与 `--overwrite`） |
+| `render_slides.py` | 生成 PPT 整页截图（支持 Windows PowerPoint COM 或跨平台 LibreOffice + PDF 渲染） |
+| `embed_screenshots.py` | 将同一课件的截图与提取内容按 `page_idx` 关联，生成核对预览 |
 
-详细说明：[章节组织](references/organization.md) · [讲解方法](references/teaching.md) · [内容检查](references/quality.md) · [交付与续作](references/delivery.md) · [输入契约](references/contract.md)。
+详细说明：[教学与结构指南](references/teaching-and-structure.md) · [提取、检查与交付指南](references/pipeline-and-delivery.md)。
 
 ## 使用边界
 

@@ -11,6 +11,8 @@ import zipfile
 from check_note_coverage import LINK, digest, mask_code, target
 
 HTML_URL = re.compile(r'<(?P<tag>img|a)\b[^>]*?\b(?P<attr>src|href)=["\'](?P<url>[^"\']+)["\']', re.I)
+REF_DEF = re.compile(r'(?m)^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(?:<([^>\n]+)>|(\S+))')
+REF_IMG_USE = re.compile(r'!\[([^\]]*)\]\[([^\]\n]*)\]|!\[([^\]\n]+)\](?![(\[])')
 SOURCE_METADATA = re.compile(
     r'(?m)^[ \t]*<!--[ \t]*(?:block_id=[^\s>]+|page_idx=\d+)[ \t]*-->[ \t]*(?:\r?\n|$)'
 )
@@ -29,10 +31,13 @@ def strip_source_metadata(text):
 def references(text):
     """Return URL spans so surrounding Markdown/HTML and captions stay untouched."""
     masked = mask_code(text)
-    if re.search(r'(?m)^\s*\[[^\]\n]+\]:\s*\S', masked):
-        raise ValueError('Reference-style links require conversion to inline links before packaging')
-    if re.search(r'!\[[^\]]*\](?!\()', masked):
-        raise ValueError('Reference-style images require conversion to inline images before packaging')
+    ref_img_labels = set()
+    for match in REF_IMG_USE.finditer(masked):
+        label = match.group(2) if match.group(2) is not None else (match.group(3) or match.group(1))
+        if not label and match.group(1):
+            label = match.group(1)
+        if label:
+            ref_img_labels.add(label.strip().casefold())
     for match in LINK.finditer(masked):
         group = 2 if match[2] is not None else 3
         yield match.start(group), match.end(group), bool(match[1]), match[group]
@@ -40,6 +45,10 @@ def references(text):
         tag, attr = match['tag'].lower(), match['attr'].lower()
         if (tag, attr) in {('img', 'src'), ('a', 'href')}:
             yield match.start('url'), match.end('url'), tag == 'img', match['url']
+    for match in REF_DEF.finditer(masked):
+        group = 2 if match.group(2) is not None else 3
+        label = match.group(1).strip().casefold()
+        yield match.start(group), match.end(group), label in ref_img_labels, match.group(group)
 
 
 def with_suffix(url, replacement):
@@ -105,7 +114,7 @@ def verify_zip(path):
     return checked
 
 
-def package(notes, out, manifest, archive=None, sections=None, reader_copy=False):
+def package(notes, out, manifest, archive=None, sections=None, reader_copy=False, overwrite=False):
     files = list(dict.fromkeys(Path(n).resolve() for n in notes))
     out, manifest = Path(out).resolve(), Path(manifest).resolve()
     archive = Path(archive).resolve() if archive else None
@@ -113,17 +122,25 @@ def package(notes, out, manifest, archive=None, sections=None, reader_copy=False
         raise ValueError('Provide existing Markdown note files in reading order')
     if len({p.name.casefold() for p in files}) != len(files):
         raise ValueError('Note filenames must be unique for a flat portable directory')
-    if out.exists() and (not out.is_dir() or any(out.iterdir())):
-        raise ValueError('Output directory must be empty or nonexistent')
-    if manifest.exists() or manifest.is_relative_to(out):
-        raise ValueError('Manifest must be a new file outside the delivered notes directory')
-    if archive and (archive.exists() or archive.is_relative_to(out) or archive == manifest or archive in files):
-        raise ValueError('ZIP must be a new file outside the delivered notes directory')
+    if out.exists():
+        if not out.is_dir():
+            raise ValueError('Output path exists and is not a directory')
+        if any(out.iterdir()) and not overwrite:
+            raise ValueError('Output directory must be empty or nonexistent (or pass --overwrite)')
+        if overwrite and any(p.is_relative_to(out) for p in files):
+            raise ValueError('Refusing to overwrite a directory containing input note files')
+    if manifest.is_relative_to(out) or (manifest.exists() and not overwrite):
+        raise ValueError('Manifest must be a new file outside the delivered notes directory (or pass --overwrite)')
+    if archive and (archive.is_relative_to(out) or archive == manifest or archive in files
+                    or (archive.exists() and not overwrite)):
+        raise ValueError('ZIP must be a new file outside the delivered notes directory (or pass --overwrite)')
     if sections:
         section_root = Path(sections).resolve()
         index = json.loads((section_root / 'sections.json').read_text(encoding='utf-8'))
         source_root = (section_root / index['source_pack']).resolve()
-        if out.is_relative_to(source_root) or manifest.is_relative_to(source_root) or (archive and archive.is_relative_to(source_root)):
+        if (out.is_relative_to(source_root) or source_root.is_relative_to(out)
+                or manifest.is_relative_to(source_root)
+                or (archive and archive.is_relative_to(source_root))):
             raise ValueError('Packaging outputs must stay outside the immutable source pack')
     hashes = {}
     source_id, identities, unavailable = source_identities(sections, hashes)
@@ -134,12 +151,13 @@ def package(notes, out, manifest, archive=None, sections=None, reader_copy=False
         original = original_bytes.decode('utf-8')
         edits = []
         for start, stop, is_image, url in references(original):
-            if re.match(r'^[A-Za-z]:[\\/]|^file:', url, re.I) or '\\' in url:
-                raise ValueError(f'Convert absolute Windows/file URLs or backslashes before packaging: {url}')
-            resolved = target(path, url)
+            if re.match(r'^[A-Za-z]:[\\/]|^file:', url, re.I):
+                raise ValueError(f'Convert absolute Windows/file URLs before packaging: {url}')
+            normalized_url = url.replace('\\', '/')
+            resolved = target(path, normalized_url)
             if resolved is None:
-                if is_image and urlsplit(url).path:
-                    external_images.append({'file': path.name, 'url': url})
+                if is_image and urlsplit(normalized_url).path:
+                    external_images.append({'file': path.name, 'url': normalized_url})
                 continue
             if not resolved.is_file():
                 raise ValueError(f'Missing local link in {path.name}: {url}')
@@ -162,7 +180,7 @@ def package(notes, out, manifest, archive=None, sections=None, reader_copy=False
                 replacement = image['path']
             else:
                 raise ValueError(f'Local attachment is outside the note/image package: {url}; handle it explicitly')
-            edits.append((start, stop, with_suffix(url, replacement)))
+            edits.append((start, stop, with_suffix(normalized_url, replacement)))
         result = original
         ordered_edits = sorted(edits)
         if any(left[1] > right[0] for left, right in zip(ordered_edits, ordered_edits[1:])):
@@ -178,16 +196,13 @@ def package(notes, out, manifest, archive=None, sections=None, reader_copy=False
                              'output_sha256': hashlib.sha256(result.encode('utf-8')).hexdigest(),
                              'source_metadata_removed': removed})
     # All link planning succeeds before creating files; inputs and source assets are untouched.
-    for record in note_records:
-        if digest(Path(record['input']), {}) != record['input_sha256']:
-            raise ValueError(f'Note changed during packaging: {record["input"]}')
+    if overwrite and out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     for record in images.values():
         destination = out / record['path']
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(record['original_paths'][0], destination)
-        if digest(destination, {}) != record['sha256']:
-            raise ValueError(f'Image copy verification failed: {destination}')
     for name, text in rendered.items():
         destination = out / name
         destination.write_bytes(text.encode('utf-8'))
@@ -202,7 +217,8 @@ def package(notes, out, manifest, archive=None, sections=None, reader_copy=False
               'limits': 'Copied bytes and supported links only; no translation, visual or teaching certification.'}
     if archive:
         archive.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_DEFLATED) as output:
+        zip_mode = 'w' if overwrite else 'x'
+        with zipfile.ZipFile(archive, zip_mode, compression=zipfile.ZIP_DEFLATED) as output:
             for name in rendered:
                 output.write(out / name, name)
             for image in images.values():
@@ -210,7 +226,8 @@ def package(notes, out, manifest, archive=None, sections=None, reader_copy=False
         result['zip'] = {'path': str(archive), 'sha256': digest(archive, {}),
                          'bytes': archive.stat().st_size, 'checked_local_links': verify_zip(archive)}
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    with manifest.open('x', encoding='utf-8') as stream:
+    manifest_mode = 'w' if overwrite else 'x'
+    with manifest.open(manifest_mode, encoding='utf-8') as stream:
         stream.write(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     return result
 
@@ -224,8 +241,11 @@ if __name__ == '__main__':
     parser.add_argument('--sections', help='Optional section pack for source block/image identity')
     parser.add_argument('--reader-copy', action='store_true',
                         help='Remove standalone block_id/page_idx comments from delivered notes; keep input audit notes')
+    parser.add_argument('--overwrite', action='store_true',
+                        help='Replace existing output directory, manifest, and ZIP')
     args = parser.parse_args()
-    result = package(args.notes, args.out, args.manifest, args.archive, args.sections, args.reader_copy)
+    result = package(args.notes, args.out, args.manifest, args.archive, args.sections, args.reader_copy,
+                     overwrite=args.overwrite)
     print(json.dumps({'notes': len(result['notes']), 'images': len(result['images']),
                       'self_contained_images': result['self_contained_images'],
                       'zip': result.get('zip')}, ensure_ascii=False, indent=2))

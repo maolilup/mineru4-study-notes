@@ -5,9 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 from urllib.parse import quote
 
-from extract_document import external, heading_level, safe_relative
+from extract_document import external, format_equation, heading_level, safe_relative
 
 TITLES = {'doc_title', 'paragraph_title', 'title'}
 NOISE = {'header', 'footer', 'page_number', 'index'}
@@ -56,11 +57,14 @@ def resource_hints(block, kind, assets):
     return hints
 
 
-def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource_overrides=None):
+def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource_overrides=None, overwrite=False):
     pack, out = Path(pack).resolve(), Path(out).resolve()
     notes_dir = Path(notes_dir).resolve() if notes_dir is not None else None
     if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty or nonexistent')
+        if not overwrite:
+            raise ValueError('Output directory must be empty or nonexistent (or pass --overwrite)')
+        if out == pack or out.is_relative_to(pack) or pack.is_relative_to(out):
+            raise ValueError('Refusing to overwrite a directory that overlaps with the source pack')
     blocks = read_json(pack / 'blocks.json')
     ids = [b['block_id'] for b in blocks]
     if len(set(ids)) != len(ids):
@@ -139,7 +143,10 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
         if b['page_idx'] not in current['pages']:
             current['pages'].append(b['page_idx'])
         effective = resource_overrides.get(bid, {}).get('type', b['type'])
-        expected.append({'block_id': bid, 'type': effective, 'raw_type': b['type'], 'section_file': current['file']})
+        expected_item = {'block_id': bid, 'type': effective, 'raw_type': b['type'], 'section_file': current['file']}
+        if b.get('continues_prev'):
+            expected_item['continues_prev'] = True
+        expected.append(expected_item)
         if bid in resource_overrides:
             correction = resource_overrides[bid]
             corrections.append({'block_id': bid, 'action': 'resource_type_override',
@@ -188,7 +195,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
             if kind in TITLES:
                 lines.append('#' * min(section['level'], 6) + ' ' + rewrite(content))
             elif kind == 'equation' and content:
-                lines.append('$$\n' + rewrite(content) + '\n$$')
+                lines.append(format_equation(rewrite(content)))
             else:
                 lines.append(rewrite(content))
             if b.get('image_source'):
@@ -221,6 +228,8 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
               'issues': [x for x in issues if x['block_id'] in selected_ids]}
     if notes_dir is not None:
         result['notes_directory'] = os.path.relpath(notes_dir, out).replace('\\', '/')
+    if overwrite and out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     for path, text in rendered.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,9 +248,11 @@ if __name__ == '__main__':
     parser.add_argument('--overrides', help='JSON mapping block IDs to heading or running_header')
     parser.add_argument('--resource-overrides', help='JSON mapping content IDs to reviewed type/reason/evidence')
     parser.add_argument('--notes-dir', help='Final Markdown directory; add ready-to-copy image references to resources.json')
+    parser.add_argument('--overwrite', action='store_true', help='Replace an existing output directory')
     args = parser.parse_args()
     result = prepare(args.pack, args.out, args.start, args.end,
                      read_json(args.overrides) if args.overrides else None, args.notes_dir,
-                     read_json(args.resource_overrides) if args.resource_overrides else None)
+                     read_json(args.resource_overrides) if args.resource_overrides else None,
+                     overwrite=args.overwrite)
     print(json.dumps({'sections': len(result['sections']), 'blocks': len(result['expected']),
                       'corrections': result['corrections'], 'issues': result['issues']}, ensure_ascii=True))

@@ -1,0 +1,530 @@
+"""Regression tests for mineru4-study-notes scripts."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / 'scripts'
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import check_note_coverage as cov
+import extract_document as ext
+import package_notes as pkg
+import prepare_sections as prep
+
+PNG_1X1 = (
+    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+    b'\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc`\x00\x00'
+    b'\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82'
+)
+PNG_1X1_ALT = (
+    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+    b'\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0eIDATx\x9cc\xf8\x0f'
+    b'\x00\x01\x01\x01\x00\x18\xdd\x8d\xb4\x00\x00\x00\x00IEND\xaeB`\x82'
+)
+
+
+def make_fixture(root: Path):
+    """Create a multi-section MinerU 4 Structured Content ZIP and prepare a section pack."""
+    src_zip = root / 'source.zip'
+    doc = {
+        'metadata': {'file_suffix': 'pdf', 'producer': {'name': 'mineru', 'version': '4.3.0'}},
+        'extensions': {'mineru': {'tier': 'standard', 'parse_mode': 'txt'}},
+        'is_full_document': True,
+        'pages': [
+            {
+                'page_idx': 0,
+                'blocks': [
+                    {'type': 'paragraph_title', 'level': 1, 'content': '1.1 Entropy and Splits'},
+                    {'type': 'text', 'content': 'First paragraph introduces entropy.'},
+                    {'type': 'image', 'content': '', 'image_source': 'images/fig1.png',
+                     'captions': [{'content': 'Figure 1: Decision tree'}]},
+                    {'type': 'text', 'content': 'Second paragraph continues the idea.', 'continues_prev': True},
+                    {'type': 'table', 'content': '| Area (ha) | Species |\n| --- | --- |\n| 10 | Pine |',
+                     'captions': [{'content': 'Table 1: Site summary'}]},
+                    {'type': 'equation', 'content': 'H(X) = -\\sum p_i \\log_2 p_i'},
+                    {'type': 'code', 'content': '```python\ndef part1():\n    return 1\n```'},
+                ],
+            },
+            {
+                'page_idx': 1,
+                'blocks': [
+                    {'type': 'code', 'content': '```python\ndef part2():\n    return 2\n```'},
+                    {'type': 'paragraph_title', 'level': 1, 'content': '1.2 Next Topic'},
+                    {'type': 'text', 'content': 'Section two intro text.'},
+                    {'type': 'image', 'content': '', 'image_source': 'images/fig2.png',
+                     'captions': [{'content': 'Figure 2: Pruning curve'}]},
+                    {'type': 'table', 'content': '<table><tr><th>Metric</th><th>Value</th></tr><tr><td>Acc</td><td>0.95</td></tr></table>'},
+                ],
+            },
+        ],
+    }
+    with zipfile.ZipFile(src_zip, 'w') as zf:
+        zf.writestr('structured_content.json', json.dumps(doc, ensure_ascii=False))
+        zf.writestr('images/fig1.png', PNG_1X1)
+        zf.writestr('images/fig2.png', PNG_1X1_ALT)
+
+    pack_dir = root / 'pack'
+    manifest = ext.extract(src_zip, pack_dir)
+    blocks = json.loads((pack_dir / 'blocks.json').read_text(encoding='utf-8'))
+    sec_dir = root / 'sections'
+    notes_dir = root / 'notes'
+    notes_dir.mkdir()
+    prep.prepare(pack_dir, sec_dir, blocks[0]['block_id'], None, notes_dir=notes_dir)
+    resources = {r['block_id']: r for r in json.loads((sec_dir / 'resources.json').read_text(encoding='utf-8'))}
+    return manifest['source_id'], pack_dir, sec_dir, notes_dir, blocks, resources
+
+
+def run_cov_cli(sec_dir: Path, note_path: Path, strict: bool = True):
+    cmd = [sys.executable, str(SCRIPTS_DIR / 'check_note_coverage.py'),
+           '--sections', str(sec_dir), '--notes', str(note_path)]
+    if strict:
+        cmd.append('--strict')
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8')
+    return proc.returncode, json.loads(proc.stdout)
+
+
+class CoverageRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.sid, self.pack, self.sec, self.notes_dir, self.blocks, self.res = make_fixture(self.root)
+        self.ids = [b['block_id'] for b in self.blocks]
+        # ids map:
+        # 0: H1 (1.1), 1: text1, 2: img1, 3: text2, 4: table1 (md), 5: eq1, 6: code1
+        # 7: code2, 8: H2 (1.2), 9: text3, 10: img2, 11: table2 (html)
+        self.img1_md = self.res[self.ids[2]]['note_images'][0]['markdown']
+        self.img2_md = self.res[self.ids[10]]['note_images'][0]['markdown']
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_note(self, body: str, name: str = 'ch1.md') -> Path:
+        p = self.notes_dir / name
+        p.write_text(body, encoding='utf-8')
+        return p
+
+    def test_translated_headers_merged_paragraphs_and_same_section_image_move_pass_strict(self):
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+
+<!-- block_id={self.ids[1]} -->
+<!-- block_id={self.ids[3]} -->
+这里将相邻两段自然合并为一段完整中文译文，先介绍熵的概念并承接后续说明。
+
+<!-- block_id={self.ids[2]} -->
+在需要观察树结构的位置引入原图：
+{self.img1_md}
+
+<!-- block_id={self.ids[4]} -->
+| 面积（公顷） | 树种 |
+| --- | --- |
+| 10 | 松树 |
+
+<!-- block_id={self.ids[5]} -->
+$$
+H(X) = -\\sum_i p_i \\log_2 p_i
+$$
+
+<!-- block_id={self.ids[6]} -->
+<!-- block_id={self.ids[7]} -->
+```python
+def part1():
+    return 1
+
+def part2():
+    return 2
+```
+
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+
+<!-- block_id={self.ids[10]} -->
+先看剪枝曲线图：
+{self.img2_md}
+
+<!-- block_id={self.ids[9]} -->
+第二节的导言正文。
+
+<!-- block_id={self.ids[11]} -->
+| 指标 | 数值 |
+| --- | --- |
+| 准确率 | 0.95 |
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 0, f'Expected exit 0, got report: {json.dumps(report, ensure_ascii=False)}')
+        self.assertTrue(report['check_passed'])
+        self.assertEqual(report['missing'], [])
+        self.assertEqual(report['broken_links'], [])
+        self.assertEqual(report['source_order_issues'], [])
+        # Translated tables and reformatted equation should be listed in needs_review without blocking
+        review_ids = {item['block_id'] for item in report['needs_review']}
+        self.assertIn(self.ids[4], review_ids)
+        self.assertIn(self.ids[11], review_ids)
+        # Same-section image moves recorded transparently
+        moved_ids = {item['block_id'] for item in report['same_section_image_moves']}
+        self.assertIn(self.ids[2], moved_ids)
+        self.assertIn(self.ids[10], moved_ids)
+        # Adjacent merges auto-accepted
+        self.assertTrue(all(m['accepted'] and m['mode'] == 'auto_adjacent' for m in report['adjacent_merges']))
+
+    def test_missing_content_fails(self):
+        # Omit text3 (ids[9]) completely
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+<!-- block_id={self.ids[1]} -->
+第一段。
+<!-- block_id={self.ids[2]} -->
+{self.img1_md}
+<!-- block_id={self.ids[3]} -->
+第二段。
+<!-- block_id={self.ids[4]} -->
+| 面积 | 树种 |
+| --- | --- |
+| 10 | 松树 |
+<!-- block_id={self.ids[5]} -->
+$$H(X) = -\\sum p_i \\log_2 p_i$$
+<!-- block_id={self.ids[6]} -->
+```python
+def part1():
+    return 1
+```
+<!-- block_id={self.ids[7]} -->
+```python
+def part2():
+    return 2
+```
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+<!-- block_id={self.ids[10]} -->
+{self.img2_md}
+<!-- block_id={self.ids[11]} -->
+| 指标 | 数值 |
+| --- | --- |
+| 准确率 | 0.95 |
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report['check_passed'])
+        self.assertIn(self.ids[9], {m['block_id'] for m in report['missing']})
+
+    def test_deleted_prose_borrowing_image_fails(self):
+        # Delete prose of ids[1] and merge marker onto image-only body of ids[2]
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+<!-- block_id={self.ids[1]} -->
+<!-- block_id={self.ids[2]} -->
+{self.img1_md}
+<!-- block_id={self.ids[3]} -->
+第二段。
+<!-- block_id={self.ids[4]} -->
+| 面积 | 树种 |
+| --- | --- |
+| 10 | 松树 |
+<!-- block_id={self.ids[5]} -->
+$$H(X) = -\\sum p_i \\log_2 p_i$$
+<!-- block_id={self.ids[6]} -->
+```python
+def part1():
+    return 1
+```
+<!-- block_id={self.ids[7]} -->
+```python
+def part2():
+    return 2
+```
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+<!-- block_id={self.ids[9]} -->
+第二节正文。
+<!-- block_id={self.ids[10]} -->
+{self.img2_md}
+<!-- block_id={self.ids[11]} -->
+| 指标 | 数值 |
+| --- | --- |
+| 准确率 | 0.95 |
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report['check_passed'])
+        self.assertIn(self.ids[1], {m['block_id'] for m in report['missing']})
+
+    def test_missing_resources_summary_only_and_empty_fences_fail(self):
+        # Replace image1 with text, table1 with summary text, equation with empty $$, code with empty fence
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+<!-- block_id={self.ids[1]} -->
+第一段。
+<!-- block_id={self.ids[2]} -->
+这里原本有一张图，略。
+<!-- block_id={self.ids[3]} -->
+第二段。
+<!-- block_id={self.ids[4]} -->
+表 1 展示了面积与树种的总体趋势。
+<!-- block_id={self.ids[5]} -->
+$$   $$
+<!-- block_id={self.ids[6]} -->
+```python
+```
+<!-- block_id={self.ids[7]} -->
+```python
+def part2():
+    return 2
+```
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+<!-- block_id={self.ids[9]} -->
+第二节正文。
+<!-- block_id={self.ids[10]} -->
+{self.img2_md}
+<!-- block_id={self.ids[11]} -->
+| 指标 | 数值 |
+| --- | --- |
+| 准确率 | 0.95 |
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report['check_passed'])
+        missing_ids = {m['block_id'] for m in report['missing']}
+        for rid in (self.ids[2], self.ids[4], self.ids[5], self.ids[6]):
+            self.assertIn(rid, missing_ids)
+
+    def test_broken_local_link_fails(self):
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+<!-- block_id={self.ids[1]} -->
+第一段，参见 [不存在的章节](missing_chapter.md)。
+<!-- block_id={self.ids[2]} -->
+{self.img1_md}
+<!-- block_id={self.ids[3]} -->
+第二段。
+<!-- block_id={self.ids[4]} -->
+| 面积 | 树种 |
+| --- | --- |
+| 10 | 松树 |
+<!-- block_id={self.ids[5]} -->
+$$H(X) = -\\sum p_i \\log_2 p_i$$
+<!-- block_id={self.ids[6]} -->
+```python
+def part1():
+    return 1
+```
+<!-- block_id={self.ids[7]} -->
+```python
+def part2():
+    return 2
+```
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+<!-- block_id={self.ids[9]} -->
+第二节正文。
+<!-- block_id={self.ids[10]} -->
+{self.img2_md}
+<!-- block_id={self.ids[11]} -->
+| 指标 | 数值 |
+| --- | --- |
+| 准确率 | 0.95 |
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report['check_passed'])
+        self.assertEqual(len(report['broken_links']), 1)
+
+    def test_cross_section_image_move_fails_strict(self):
+        # Move section 1's image (ids[10]) into section 0 (before H2 ids[8])
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+<!-- block_id={self.ids[1]} -->
+第一段。
+<!-- block_id={self.ids[2]} -->
+{self.img1_md}
+<!-- block_id={self.ids[10]} -->
+{self.img2_md}
+<!-- block_id={self.ids[3]} -->
+第二段。
+<!-- block_id={self.ids[4]} -->
+| 面积 | 树种 |
+| --- | --- |
+| 10 | 松树 |
+<!-- block_id={self.ids[5]} -->
+$$H(X) = -\\sum p_i \\log_2 p_i$$
+<!-- block_id={self.ids[6]} -->
+```python
+def part1():
+    return 1
+```
+<!-- block_id={self.ids[7]} -->
+```python
+def part2():
+    return 2
+```
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+<!-- block_id={self.ids[9]} -->
+第二节正文。
+<!-- block_id={self.ids[11]} -->
+| 指标 | 数值 |
+| --- | --- |
+| 准确率 | 0.95 |
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report['check_passed'])
+        self.assertTrue(len(report['source_order_issues']) >= 1)
+
+    def test_prose_order_inversion_and_trailing_empty_marker_fail_strict(self):
+        # Swap text2 (ids[3]) before text1 (ids[1]) and leave ids[11] empty at EOF
+        note = self.write_note(f"""
+<!-- block_id={self.ids[0]} -->
+## 1.1 熵与分裂
+<!-- block_id={self.ids[3]} -->
+第二段被提前到了第一段前面。
+<!-- block_id={self.ids[1]} -->
+第一段。
+<!-- block_id={self.ids[2]} -->
+{self.img1_md}
+<!-- block_id={self.ids[4]} -->
+| 面积 | 树种 |
+| --- | --- |
+| 10 | 松树 |
+<!-- block_id={self.ids[5]} -->
+$$H(X) = -\\sum p_i \\log_2 p_i$$
+<!-- block_id={self.ids[6]} -->
+```python
+def part1():
+    return 1
+```
+<!-- block_id={self.ids[7]} -->
+```python
+def part2():
+    return 2
+```
+<!-- block_id={self.ids[8]} -->
+## 1.2 下一主题
+<!-- block_id={self.ids[9]} -->
+第二节正文。
+<!-- block_id={self.ids[10]} -->
+{self.img2_md}
+<!-- block_id={self.ids[11]} -->
+""")
+        rc, report = run_cov_cli(self.sec, note, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report['check_passed'])
+        self.assertTrue(len(report['source_order_issues']) >= 1)
+        self.assertIn(self.ids[11], {m['block_id'] for m in report['missing']})
+
+
+class UpstreamCompatAndPackagingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_extract_prefixed_dedup_and_assetless_warning_and_overwrite(self):
+        in_dir = self.root / 'input'
+        in_dir.mkdir()
+        sc = {
+            'is_full_document': True,
+            'pages': [{
+                'page_idx': 0,
+                'blocks': [
+                    {'type': 'doc_title', 'level': 1, 'content': 'Chapter 1 Test'},
+                    {'type': 'equation', 'content': '$$\nx = 1\n$$'},
+                    {'type': 'image', 'content': ''},
+                ],
+            }],
+        }
+        mj = {
+            'schema': 'docvortex.middle',
+            'schema_version': '2.0',
+            'is_full_document': True,
+            'pages': [{'page_idx': 0, 'blocks': []}],
+        }
+        model = {
+            'schema': 'docvortex.model',
+            'schema_version': '2.0',
+            'pages': [],
+        }
+        (in_dir / 'doc_structured_content.json').write_text(json.dumps(sc), encoding='utf-8')
+        (in_dir / 'doc_middle.json').write_text(json.dumps(mj), encoding='utf-8')
+        (in_dir / 'model_output.json').write_text(json.dumps(model), encoding='utf-8')
+
+        out_dir = self.root / 'pack'
+        manifest = ext.extract(in_dir, out_dir)
+        self.assertEqual(manifest['source_member'], 'doc_structured_content.json')
+        self.assertTrue(any('no image assets' in w for w in manifest['warnings']))
+        reading = (out_dir / 'reading.md').read_text(encoding='utf-8')
+        self.assertNotIn('$$$$\n', reading)
+        self.assertEqual(reading.count('$$'), 2)
+
+        # Without overwrite fails; with overwrite succeeds
+        with self.assertRaises(ValueError):
+            ext.extract(in_dir, out_dir, overwrite=False)
+        manifest2 = ext.extract(in_dir, out_dir, overwrite=True)
+        self.assertEqual(manifest2['blocks'], 3)
+
+    def test_extract_rejects_cli_parse_json_with_clear_message(self):
+        cli_json = self.root / 'cli_resp.json'
+        cli_json.write_text(json.dumps({'parse': {'status': 'done'}, 'content': {'content': 'hi'}}), encoding='utf-8')
+        with self.assertRaises(ValueError) as ctx:
+            ext.extract(cli_json, self.root / 'out')
+        self.assertIn('mineru parse --json', str(ctx.exception))
+
+    def test_prepare_continues_prev_and_overwrite(self):
+        _, pack_dir, sec_dir, notes_dir, blocks, _ = make_fixture(self.root)
+        sec_json = json.loads((sec_dir / 'sections.json').read_text(encoding='utf-8'))
+        continues = [x for x in sec_json['expected'] if x.get('continues_prev')]
+        self.assertEqual(len(continues), 1)
+        self.assertEqual(continues[0]['block_id'], blocks[3]['block_id'])
+
+        with self.assertRaises(ValueError):
+            prep.prepare(pack_dir, sec_dir, blocks[0]['block_id'], None, notes_dir=notes_dir, overwrite=False)
+        res = prep.prepare(pack_dir, sec_dir, blocks[0]['block_id'], None, notes_dir=notes_dir, overwrite=True)
+        self.assertEqual(len(res['expected']), len(blocks))
+
+    def test_package_reference_links_backslashes_and_overwrite(self):
+        _, _, sec_dir, notes_dir, blocks, res = make_fixture(self.root)
+        img1_rel = res[blocks[2]['block_id']]['note_images'][0]['path'].replace('/', '\\')
+        img2_rel = res[blocks[10]['block_id']]['note_images'][0]['path']
+        note = notes_dir / 'ch1.md'
+        note.write_text(
+            f'<!-- block_id={blocks[0]["block_id"]} -->\n'
+            '## 第一章\n\n'
+            f'![图1][fig1]\n\n'
+            f'![图2](<{img2_rel}>)\n\n'
+            f'[fig1]: {img1_rel}\n',
+            encoding='utf-8',
+        )
+        out_dir = self.root / 'delivery'
+        manifest = self.root / 'portable.json'
+        zip_path = self.root / 'delivery.zip'
+        result = pkg.package([note], out_dir, manifest, archive=zip_path, sections=sec_dir, reader_copy=True)
+        self.assertEqual(len(result['images']), 2)
+        delivered = (out_dir / 'ch1.md').read_text(encoding='utf-8')
+        self.assertNotIn('block_id=', delivered)
+        self.assertIn('![图2](<images/001.png>)', delivered)
+        self.assertIn('[fig1]: images/002.png', delivered)
+        self.assertTrue(zip_path.is_file())
+
+        # Re-running without overwrite fails; with overwrite succeeds
+        with self.assertRaises(ValueError):
+            pkg.package([note], out_dir, manifest, archive=zip_path, sections=sec_dir, reader_copy=True, overwrite=False)
+        result2 = pkg.package([note], out_dir, manifest, archive=zip_path, sections=sec_dir, reader_copy=True, overwrite=True)
+        self.assertEqual(result2['zip']['checked_local_links'], 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

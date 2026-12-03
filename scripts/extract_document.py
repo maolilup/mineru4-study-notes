@@ -5,8 +5,21 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 from urllib.parse import quote, unquote, urlsplit
 import zipfile
+
+
+def is_cli_parse_response(data):
+    return isinstance(data, dict) and 'parse' in data and 'content' in data and 'pages' not in data
+
+
+def format_equation(text):
+    stripped = text.strip()
+    if (stripped.startswith('$$') and stripped.endswith('$$')) or (
+            stripped.startswith(r'\[') and stripped.endswith(r'\]')):
+        return stripped
+    return '$$\n' + text + '\n$$'
 
 
 def safe_relative(value):
@@ -45,6 +58,7 @@ def load_source(src, document=None):
             safe_relative(document)
             candidates = [document] if document in candidates else []
         found = []
+        cli_responses = []
         for name in candidates:
             try:
                 raw = read(name)
@@ -53,13 +67,25 @@ def load_source(src, document=None):
                 continue
             if is_document(data) and data.get('schema') != 'docvortex.model':
                 found.append((name, raw, data))
-        # Saved packs contain two representations of the same document.
+            elif is_cli_parse_response(data):
+                cli_responses.append(name)
+        # Saved packs contain both structured_content and middle_json for the same document.
         if document is None:
             structured_parents = {str(PurePosixPath(n).parent) for n, _, d in found
-                                  if PurePosixPath(n).name == 'structured_content.json' and 'schema' not in d}
+                                  if (PurePosixPath(n).name == 'structured_content.json'
+                                      or PurePosixPath(n).name.endswith('_structured_content.json'))
+                                  and 'schema' not in d}
             found = [(n, raw, d) for n, raw, d in found
-                     if not (PurePosixPath(n).name == 'middle_json.json'
+                     if not ((PurePosixPath(n).name == 'middle_json.json'
+                              or PurePosixPath(n).name.endswith('_middle_json.json')
+                              or PurePosixPath(n).name.endswith('_middle.json')
+                              or d.get('schema') == 'docvortex.middle')
                              and str(PurePosixPath(n).parent) in structured_parents)]
+        if not found and cli_responses:
+            raise ValueError(
+                'Detected mineru parse --json CLI response (not MiddleJson/Structured Content); '
+                'export a ZIP via `mineru-kit parse <file> -o <out.zip> --format zip` or `ParseResult.save()`'
+            )
         if len(found) != 1:
             raise ValueError('Expected one MinerU 4 document; select --document for multiple inputs')
         name, raw, data = found[0]
@@ -143,15 +169,20 @@ def heading_level(block):
     return max(1, min(level, 12)) if type(level) is int else 2, 'unverified-source-level'
 
 
-def extract(src, out, document=None):
-    out = Path(out)
+def extract(src, out, document=None, overwrite=False):
+    src_path = Path(src).resolve()
+    out = Path(out).resolve()
     if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory is not empty; choose a new directory')
+        if not overwrite:
+            raise ValueError('Output directory is not empty; choose a new directory or pass --overwrite')
+        if src_path == out or src_path.is_relative_to(out) or out.is_relative_to(src_path):
+            raise ValueError('Refusing to overwrite a directory that overlaps with the source input')
     data, source_id, name, asset_bytes, parent = load_source(src, document)
     records, headings, assets, tables, codes, equations, lines = [], [], [], [], [], [], []
     stack = []
     warnings = []
     pending_assets = {}
+    assetless_visuals = 0
     for page in data['pages']:
         idx = page['page_idx']
         lines.append(f'<!-- page_idx={idx}; physical_page={idx + 1} -->')
@@ -182,7 +213,11 @@ def extract(src, out, document=None):
                 equations.append(record)
             rewritten = content
             mapping = {}
-            for path in asset_paths(block):
+            block_assets = asset_paths(block)
+            if (kind in ('image', 'chart') and not block_assets) or (
+                    kind == 'equation' and not content.strip() and not block_assets):
+                assetless_visuals += 1
+            for path in block_assets:
                 target = path
                 if external(path):
                     warnings.append(f'External asset retained, not downloaded: {bid} {path}')
@@ -205,7 +240,7 @@ def extract(src, out, document=None):
             if kind in ('doc_title', 'paragraph_title', 'title'):
                 lines.append('#' * min(stack[-1]['level'] + 1, 6) + ' ' + rewritten)
             elif kind == 'equation' and rewritten:
-                lines.append('$$\n' + rewritten + '\n$$')
+                lines.append(format_equation(rewritten))
             elif rewritten:
                 lines.append(rewritten)
             if block.get('image_source'):
@@ -217,6 +252,11 @@ def extract(src, out, document=None):
                     for old, new in mapping.items():
                         text = text.replace(old, quote(new, safe='/:') if not external(new) else new)
                     lines.append(text)
+    if assetless_visuals:
+        warnings.append(
+            f'{assetless_visuals} visual/equation block(s) have no image assets '
+            '(standalone PDF middle_json omits image_base64; prefer MinerU 4 ZIP output)'
+        )
     manifest = dict(format='mineru4-study-pack/1', source_id=source_id, source_member=name,
                     metadata=data.get('metadata', {}), is_full_document=data.get('is_full_document'),
                     page_indices=[p['page_idx'] for p in data['pages']], pages=len(data['pages']),
@@ -224,6 +264,8 @@ def extract(src, out, document=None):
                     asset_references=len(assets), local_assets=len(pending_assets), warnings=warnings)
     if data.get('is_full_document') is not True:
         warnings.append('Input is partial or completeness is unknown')
+    if overwrite and out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
     for filename, obj in [('manifest', manifest), ('document', data), ('blocks', records),
                           ('headings', headings), ('assets', assets), ('tables', tables),
@@ -242,9 +284,10 @@ def main():
     parser.add_argument('--src', required=True)
     parser.add_argument('--out', required=True)
     parser.add_argument('--document')
+    parser.add_argument('--overwrite', action='store_true', help='Replace an existing output directory')
     args = parser.parse_args()
     try:
-        result = extract(args.src, args.out, args.document)
+        result = extract(args.src, args.out, args.document, overwrite=args.overwrite)
     except (ValueError, OSError, KeyError, zipfile.BadZipFile) as exc:
         parser.exit(2, f'ERROR: {exc}\n')
     print(json.dumps({k: result[k] for k in ('source_id', 'pages', 'blocks', 'types', 'local_assets')}, ensure_ascii=True))

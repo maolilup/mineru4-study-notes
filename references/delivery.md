@@ -8,27 +8,33 @@
 python <skill-dir>/scripts/package_notes.py --notes <audit-chapter1.md> <audit-chapter2.md> --sections <section-pack> --reader-copy --out <new-delivery-dir> --manifest <work-dir/portable.json> --zip <delivery.zip>
 ```
 
-`--out` 必须为空或不存在，manifest 和 ZIP 必须是成品目录外的新文件。不覆盖原稿、不移动源资产。`--zip` 可省略。结构化任务传 `--sections` 以记录来源块和原资产身份；纯 Markdown 可省略，但不能据此获得可靠来源块认证。
+`--out` 默认要求为空或不存在，manifest 和 ZIP 必须位于成品目录之外；修订后重打包可传 `--overwrite` 原地更新（仍禁止写入源包或覆盖输入核对稿）。`--zip` 可省略。结构化任务传 `--sections` 以记录来源块和原资产身份；纯 Markdown 可省略。
 
-产物为目录根部的原名 Markdown 与 `images/001.jpg` 等浅层图片路径。仅复制实际引用的图片，按 SHA-256 合并相同字节，不裁切、重绘或降低分辨率。普通指向图片的本地链接也复制；章节间链接改成同级文件名，保留 URL 的查询与片段。`--reader-copy` 移除独立行的内部 `block_id`、`page_idx` 注释，保留代码示例中的同形文本，其余正文和图注不改写；核对稿不变。manifest 记录 reader_copy、移除数量、核对稿和输出摘要、原引用路径、图片摘要与可匹配的来源资产；相同图片可能对应多个源块，这只是字节身份。省略该参数保留原有带标记打包行为，供内部用途使用。
+产物为目录根部的原名 Markdown 与 `images/001.jpg` 等浅层图片路径。仅复制实际引用的图片，按 SHA-256 合并相同字节，不裁切、重绘或降低分辨率。普通指向图片的本地链接也复制；章节间链接改成同级文件名，保留 URL 的查询与片段。`--reader-copy` 移除独立行的内部 `block_id`、`page_idx` 注释，保留代码示例中的同形文本，其余正文和图注不改写；核对稿不变。manifest 记录 reader_copy、移除数量、核对稿和输出摘要、原引用路径、图片摘要与可匹配的来源资产。省略 `--reader-copy` 时保留带标记打包行为，供内部用途使用。
 
-工具检查生成目录的本地引用；指定 ZIP 时再检查 CRC 和归档内链接解析。这个运行时检查只涉及支持的引用与文件存在，不能证明渲染效果、文件内锚点、翻译或讲解正确。远程图片保留原 URL，报告 `external_images` 与 `self_contained_images=false`，不能称为完全离线交付。缺失来源资产记为 `unavailable_source_assets`，需处理后才能声称来源身份均核对。
+工具检查生成目录的本地引用；指定 ZIP 时再检查 CRC 和归档内链接解析。远程图片保留原 URL，报告 `external_images` 与 `self_contained_images=false`。缺失来源资产记为 `unavailable_source_assets`。
 
-支持常见行内 Markdown 链接/图片及 HTML img/src、a/href。引用式 Markdown 链接/图片、Windows 绝对文件 URL、反斜杠路径会要求先转换；未选择的章节和其它本地附件明确报错，不能悄悄丢弃。含括号的路径可用尖括号包裹。不要通过删除链接让打包通过。工具不保证任意 Markdown 扩展语法都可迁移，特殊语法仍须实际查看。
+支持常见行内 Markdown 链接/图片、引用式 Markdown 链接/图片定义（`[id]: path`）以及 HTML `img/src`、`a/href`。相对路径中的反斜杠会自动规范化为 `/`；Windows 绝对盘符路径或 `file:` URL 会报错要求先转换；未选择的章节和其它本地附件明确报错，不静默丢弃。含括号的路径可用尖括号包裹。不要通过删除链接让打包通过。
 
-严格覆盖检查针对含标记的定稿核对稿，报告写清该文件路径；无标记阅读稿不再送入块标记检查。阅读稿由打包工具检查最终本地引用和 ZIP，并实际查看目录、段落与图文位置。打包工具只去标记和迁移链接，不会修复碎段或截图堆积，必须在写作时恢复这些关系。正文修订先更新核对稿并重新核对，再生成新的阅读稿；内部工作记录与原包不要求搬进 ZIP。
+严格覆盖检查针对含标记的定稿核对稿；无标记阅读稿不再送入块标记检查。正文修订先更新核对稿并重新核对，再生成新的阅读稿（可用 `--overwrite`）。
 
 ## 严格结构检查与合法排版调整
 
 ```powershell
-python <skill-dir>/scripts/check_note_coverage.py --sections <section-pack> --notes <audit-chapter1.md> <audit-chapter2.md> --strict --layout-review <work-dir/layout-review.json> --report <work-dir/coverage.json>
+python <skill-dir>/scripts/check_note_coverage.py --sections <section-pack> --notes <audit-chapter1.md> <audit-chapter2.md> --strict --report <work-dir/coverage.json>
 ```
 
-没有排版例外时省略 `--layout-review`。`--notes` 按实际章节阅读顺序显式列出，不能依赖目录枚举或字母排序。旧调用保持宽松行为；最终交付使用 `--strict`，此时重复标记、来源乱序及未确认的空直接区域都会令退出码非零。
+`--notes` 按实际章节阅读顺序显式列出。`--strict` 阻断以下硬问题：
+- 漏内容或漏资源（`missing`，包括无标记、末尾空标记、删空正文仅借图片占位、资源块既无对应图也无非空公式/代码/表格）；
+- 坏本地链接（`broken_links`）与越界标记（`out_of_scope`）；
+- 重复标记（`duplicate_markers`）、跨节或正文乱序（`source_order_issues`）及非法空直接区域。
 
-直接区域指核对稿中一个标记到下一标记之间的正文。相邻标记共享后续内容的机制仍保留；严格模式另检查前一个标记是否为空，避免删空正文后误借下一公式通过。恢复被拆开的段落、目录、列表、表格或跨页续段时，对照原页后记录**完整、连续的源块组**；不能为绕过合并记录而把一个阅读单元写成多个碎段。并非所有相邻标记都能视为组合。仅评论或空白不是正文。非空文本也仍不能证明译文完整。
+以下常规伴读整理**自动放行、不阻断退出码**（无需手写 `layout-review.json`）：
+- **翻译表头或改写排版**：表格、公式、代码只要保留了非空实际材料，差异记入 `needs_review` 供复读，不触发失败；
+- **合并相邻段落或同类资源**：同节内相邻正文块（含中间仅隔着移动图片的续段）合并共享正文，或相邻同类代码/表格/公式块合并，自动记入 `adjacent_merges`（`mode: "auto_adjacent"`）；
+- **同一节内移动图片/图表**：`image`、`chart` 块按读图需要移到本节标题之后的任意步骤，自动记入 `same_section_image_moves`。
 
-例外文件采用 `mineru4-layout-review/1`，source_id 必须与范围包一致。下面的 ID、原因和证据只是字段示例，使用时填写真实对照结果：
+仅当确需**跨节调序**或**跨类型合并**时，才按需传入 `--layout-review <work-dir/layout-review.json>`（`mineru4-layout-review/1`），填写对应 `source_id`、`merged_blocks` 或 `order_adjustments`（每条含 `reason` 和 `evidence`）。
 
 ```json
 {
@@ -37,22 +43,22 @@ python <skill-dir>/scripts/check_note_coverage.py --sections <section-pack> --no
   "merged_blocks": [
     {
       "block_ids": ["<source-id>:p10:b4", "<source-id>:p11:b0"],
-      "reason": "同一代码块跨页续写，两个标记共同对应完整围栏",
-      "evidence": "对照原文件第11、12页，确认末行与首行衔接"
+      "reason": "跨类型合并原因",
+      "evidence": "对照原文件确认的依据"
     }
   ],
   "order_adjustments": [
     {
       "source_order": ["<source-id>:p12:b1", "<source-id>:p12:b2"],
       "note_order": ["<source-id>:p12:b2", "<source-id>:p12:b1"],
-      "reason": "原页浮动图片的阅读位置与解析块顺序不同",
-      "evidence": "原文件第13页显示图注属于前段，已按图文关系复读"
+      "reason": "跨节或正文调序原因",
+      "evidence": "对照原文件确认的依据"
     }
   ]
 }
 ```
 
-合并组必须匹配实际相邻标记组且有后续正文；末尾孤立空标记不能靠合并记录消失。读序调整必须是连续源范围的精确排列，多个调整不能重叠。记录只确认排版关系，不会自动清除材料缺失、needs_review、坏链接或重复标记；也不代替语义复读。仍需读取报告而不是只看退出码。
+例外记录仍不能豁免材料缺失、坏链接或重复标记；最终仍需查看报告中的 `needs_review` 与 `resource_anomalies`。
 
 ## 资源异常与原文件对照
 

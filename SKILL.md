@@ -1,6 +1,6 @@
 ---
 name: mineru4-study-notes
-description: 从 MinerU 4 的 Structured Content 或 MiddleJson（JSON/ZIP，pages 与 blocks 结构）生成有来源定位的课程、技术文档和书籍学习笔记。支持 PDF、DOCX、PPTX 来源；用户只要导图时使用 mineru4-knowledge-map。旧版 model/content_list 数据不使用本技能。
+description: 从 MinerU 4 的 Structured Content 或 MiddleJson（JSON/ZIP，pages 与 blocks 结构）生成有来源定位的课程、技术文档和书籍学习笔记。支持 PDF、DOCX、PPTX 及 EPUB、HTML、OFD、XLSX/CSV/TSV、OpenDocument 等 MinerU 4 解析来源；用户只要导图时使用 mineru4-knowledge-map。旧版 model/content_list 数据不使用本技能。
 ---
 
 # MinerU 4 学习笔记
@@ -24,46 +24,47 @@ description: 从 MinerU 4 的 Structured Content 或 MiddleJson（JSON/ZIP，pag
 
 ## 生成前确认基础
 
-基础确认是生成笔记正文的前置条件，结构化来源和纯 Markdown 均适用。先查看约定范围的标题及代表性材料，再按讲解指南从原材料选取基础、中档、高档的适用问题，等待用户回答，评估本主题水平后选择默认讲解路径；不套用固定学科题库。等待期间可继续提取、准备供料及核对资源，但不写成品正文。不能把沉默、超时或“初学者”标签当作回答。同一任务已有针对这些前置知识的明确回答时直接复用，不重复询问；用户明确要求跳过询问时按其指示采用必要兜底，不能自行跳过。
+基础确认是生成笔记正文的前置条件，结构化来源和纯 Markdown 均适用。先查看约定范围的标题及代表性材料，再按讲解指南从原材料选取基础、中档、高档的适用问题（1–3 题），等待用户回答，评估本主题水平后选择初级、中级或高级默认讲解路径；不套用固定学科题库。等待期间可继续提取、准备供料及核对资源，但不写成品正文。不能把沉默、超时或用户单纯自述（如“初学者”标签）当作回答，也不以用户自述代替三档提问。同一任务已有针对这些前置知识的明确回答时直接复用，不重复询问；用户明确要求跳过提问时按其指示采用必要兜底，不能自行跳过。
 
 ## 按小节执行
 
 以下流程适用于已有新版来源包或可提取的新版 JSON；纯 Markdown 输入采用文本伴读，不运行依赖块定位的小节准备和覆盖脚本，不伪造来源编号。
 
 1. **提取来源。**用下方脚本建立来源包；已有合格包直接复用，确认文档身份与范围。
-2. **准备本次小节。**确定首块和结束块（不含），运行 `prepare_sections.py`，用 `--notes-dir` 指定写作目录。先查看 `sections.json` 的标题边界及资源类型、混合代码/公式、跨页代码疑点；按原页确认后，用对应 overrides 明确修正，在新输出目录生成。提示不证明解析没有漏项；正文与截图冲突时回看原文件。不要一次加载整本来源。
+2. **准备本次小节。**确定首块和结束块（不含），运行 `prepare_sections.py`，用 `--notes-dir` 指定写作目录。先查看 `sections.json` 的标题边界及资源类型、混合代码/公式、跨页代码疑点；按原页确认后，用对应 overrides 修正，重新生成（可传 `--overwrite` 原地覆盖工作目录）。正文与截图冲突时回看原文件；不要一次加载整本来源。
 3. **确认读者基础。**按上方前置条件从原材料分档提问并等待回答，评估本主题水平并确定默认讲解路径后再写正文。
 4. **逐节写出。**读取一个小节来源文件及其资源，按原文小节和知识主题确定标题与连续阅读结构，再完整承接正文、公式、图表和脚注，英文仅写中文译文。新增讲解与来源分开呈现，按理解需要选择段落、表格、分类列表、类比、步骤演示或图示，沿所选路径讲清过程、原因与原文结论的联系；同一推导或案例跨页时连续讲解，不逐页追加孤立概述。长小节可分批追加；供料文件不强制等于最终文件。
-5. **逐节核对并落盘。**内部核对稿保留来源标记，用遗漏检查辅助核对，再复读译文和重点解释。恢复被解析拆开的段落、编号列表和表格，不为逐块检查而保留碎片排版。完成后进入下一节。中断时保存续写位置、缺项、实际复读范围及文件快照；续作前核对摘要，不压缩剩余内容凑齐范围。
-6. **交付。**按章节阅读顺序对定稿后的内部核对稿运行 `check_note_coverage.py --strict`，处理缺项、坏链接、重复、乱序和空段；经原页复读确认的合并/读序调整用 layout-review 记录。然后用 `package_notes.py --reader-copy` 生成阅读稿，自动移除内部来源标记并将图片复制到旁置 `images/`，保留核对稿和来源包；用户指定其它交付布局时遵循其要求。最终检查阅读稿的实际排版和链接，needs_review 与资源异常按实际材料处理，来源与讲解复读记录保存在工作目录。最终回复简短交付路径、范围及必要的未解决项。检查不能自动证明翻译或教学质量。
+5. **逐节核对并落盘。**内部核对稿保留来源标记，用遗漏检查辅助核对，再复读译文和重点解释。直接恢复被解析拆开的段落、编号列表和表格，按读图需要调整同节图片位置，不为机械检查而保留碎片排版。中断时保存续写位置、缺项、实际复读范围及文件快照；续作前核对摘要，不压缩剩余内容凑齐范围。
+6. **交付。**按章节阅读顺序对定稿后的内部核对稿运行 `check_note_coverage.py --strict`，确保没有漏内容、漏资源、坏链接、越界、重复标记或跨节乱序；翻译表头/改写排版产生的 `needs_review` 为非阻断复读提醒，同节内相邻段落合并与同节内图片移动会自动放行，仅跨节调序或跨类型合并才需用 `--layout-review` 记录。随后用 `package_notes.py --reader-copy` 生成阅读稿（修订重打包可传 `--overwrite`），自动移除内部来源标记并将图片复制到旁置 `images/`，保留核对稿和来源包。最终抽查阅读稿排版与链接，并简短交付路径、范围及未解决项。
 
 ```powershell
 python <skill-dir>/scripts/prepare_sections.py --pack <source-pack> --start <full-block-id> --end <exclusive-block-id> --out <new-section-pack> --notes-dir <work-notes-dir>
 python <skill-dir>/scripts/check_note_coverage.py --sections <section-pack> --notes <note1.md> <note2.md> --strict --report <report.json>
 ```
 
-生成前按本次需要选择小节范围；逐节检查时只对已完成范围准备对应小节包，或将全范围缺项作为待办，不宣称阶段笔记完整。内部核对稿在对应内容前保留规范的 `<!-- block_id=完整来源编号 -->`，不加斜体、反斜杠或代码包装；多个来源组成同一段落、列表或表格时关联全部标记，并记录实际合并关系。阅读稿移除这些标记，必要来源定位用简短页码或章节引用，不依赖阅读器隐藏 HTML 注释。写作时使用 `resources.json` 的 `note_images[].markdown` 并翻译图注；它以写作目录为基准。小节包未复制资产，不能拼出 `<section-pack>/assets/`。交付工具会生成短路径副本，不需修改源包或另造资源别名。手工移动核对稿时仍须重算路径。
+内部核对稿在对应内容前保留 `<!-- block_id=完整来源编号 -->`；多个相邻来源组成同一自然段、列表、代码或表格时可连续放置标记共享后续正文。阅读稿移除这些标记，必要定位改用简短页码或章节引用。写作时使用 `resources.json` 的 `note_images[].markdown` 并翻译图注；小节包未复制资产，不要手工拼 `<section-pack>/assets/`。
 
 ## 输入与提取
 
 接受单个新版 JSON、导出 ZIP 或解压目录。**不要求旧版 model.json/content_list_v2.json，也不先生成旧格式。** 图片需要与 JSON 一起保留。
 
-- Structured Content：`pages[].blocks[]`，正文通常为字符串；无 `schema`。脚本仅用 Python 标准库。
-- MiddleJson：`schema=docvortex.middle`。脚本使用已安装 MinerU 4 SDK 转为 Structured Content，不能给普通 JSON 手工补 schema。
-- 同时有两种格式时，优先 Structured Content。多份文档必须明确 `--document`，不会随意取第一份。
-- 只有 Markdown 时可进行有限的文本笔记，但明确缺少可靠块定位与页码，不声称已通过结构提取。原始 PDF/DOCX/PPTX 先用用户现有 MinerU 环境解析；不要擅自安装模型或上传远程服务。
+- Structured Content：`pages[].blocks[]`，正文为字符串，无 `schema`。脚本仅用 Python 标准库。
+- MiddleJson：`schema=docvortex.middle`（Protocol 2.0）。脚本使用已安装 MinerU 4 SDK 转为 Structured Content，不给普通 JSON 手工补 schema。注意独立导出的 PDF `middle_json.json` 会省略 `image_base64`，优先使用完整 ZIP。
+- 同时存在 Structured Content 与 MiddleJson（含带前缀命名）时自动优先 Structured Content；`docvortex.model` 自动跳过。多份独立文档须明确 `--document`。
+- `mineru parse --json` 的 CLI 响应不是 MiddleJson，不能直接传入脚本；原始文件（PDF/DOCX/PPTX/EPUB/HTML/OFD 等）先用用户现有 MinerU 4 环境导出完整 ZIP，例如 `mineru-kit parse <file> -o <out.zip> --format zip`（不要擅自安装模型或上传远程服务）。只有 Markdown 时可进行有限的文本伴读，不运行块定位脚本。
 
 在技能目录之外执行时，使用脚本绝对路径：
 
 ```powershell
 python <skill-dir>/scripts/extract_document.py --src <JSON_OR_ZIP_OR_DIR> --out <note_book/_src/document>
 # 多文档 ZIP/目录：--document subdir/structured_content.json
+# 覆盖已有工作目录：--overwrite
 # MiddleJson：使用装有 MinerU 4 的 Python 运行同一命令
 ```
 
-`--out` 必须为空或不存在，避免覆盖上一次结果。读取 `manifest.json`：核对页数、内容块总数、图片数、是否全本和 warnings。缺图、非安全本地路径、无法识别的结构均报错；不能以无图产物冒充完整结果。
+默认要求 `--out` 为空或不存在（需要重跑覆盖时显式传 `--overwrite`）。读取 `manifest.json` 核对页数、块数、图片数、是否全本及 warnings（含无图视觉块告警）。缺图、非安全本地路径、无法识别的结构均报错。
 
-产物与字段说明见 [输入与产物契约](references/contract.md)。先读 `manifest.json`、`headings.json` 确认身份与范围，再通过脚本准备小节。日常写作只读当前小节文件和对应资源；原包 `reading.md` / `blocks.json` 是全本视图，需要时按明确块范围查询，不直接加载全本。
+产物与字段说明见 [输入与产物契约](references/contract.md)。先读 `manifest.json`、`headings.json` 确认身份与范围，再通过脚本准备小节。日常写作只读当前小节文件和对应资源，不一次加载全本 `reading.md` / `blocks.json`。
 
 ## 章节与来源
 

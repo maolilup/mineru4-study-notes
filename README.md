@@ -2,7 +2,7 @@
 
 把课件、教材和技术文档整理成**能边读边理解的中文学习笔记**：完整承接原材料，在难点附近补上概念解释、推理步骤、案例分析和读图说明。
 
-适合自学课程、阅读英文教材、理解技术文档，以及需要从零基础走通公式、算法或代码的读者。支持以 PDF、DOCX、PPTX 为来源，使用 MinerU 4 的解析结果生成 Markdown 笔记。
+适合自学课程、阅读英文教材、理解技术文档，以及需要从零基础走通公式、算法或代码的读者。支持以 PDF、DOCX、PPTX 以及 EPUB、HTML、OFD、XLSX/CSV/TSV、OpenDocument 等 MinerU 4 原生解析结果为来源生成 Markdown 笔记。
 
 这是供 AI 代理执行的技能。**AI 负责翻译与讲解，配套 Python 脚本负责整理来源、检查遗漏、处理图片和打包交付。** 技能入口是 [SKILL.md](SKILL.md)。
 
@@ -62,8 +62,8 @@
 | 输入 | 支持方式 |
 |---|---|
 | Structured Content | 包含 `pages[].blocks[]` 的新版 JSON；使用 Python 标准库提取 |
-| MiddleJson | `schema=docvortex.middle`；使用已安装 MinerU 4 SDK 的 Python 环境转换 |
-| 原始 PDF / DOCX / PPTX | 先调用你现有的 MinerU 4 环境解析，再生成笔记 |
+| MiddleJson | `schema=docvortex.middle`（Protocol 2.0）；使用已安装 MinerU 4 SDK 的 Python 环境转换（独立 PDF `middle_json.json` 会省略图片字节，优先完整 ZIP） |
+| 原始 PDF / DOCX / PPTX / EPUB / HTML 等 | 先调用你现有的 MinerU 4 环境导出完整 ZIP（如 `mineru-kit parse <file> -o <out.zip> --format zip`），再生成笔记 |
 | 仅 Markdown | 可进行文本伴读；来源定位限于材料中实际可确认的信息 |
 
 建议使用 Python 3.11。可选的 PowerPoint 整页截图工具需要 Windows、Microsoft PowerPoint 和 pywin32。

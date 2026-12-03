@@ -1,6 +1,6 @@
 # 新版数据与提取产物
 
-支持 `pages: [{page_idx, blocks}]`。Structured Content 由标准库直接读取；MiddleJson 经 MinerU 4 `ParseResult.from_dict(...).structured_content()` 规范化。`docvortex.model` 不是 MiddleJson，拒绝猜测转换。旧列表结构亦拒绝。
+支持 `pages: [{page_idx, blocks}]`。Structured Content 由标准库直接读取；MiddleJson（`schema=docvortex.middle`，Protocol 2.0）经 MinerU 4 `ParseResult.from_dict(...).structured_content()` 规范化。`docvortex.model` 自动忽略，`mineru parse --json` 的 CLI 响应和旧列表结构直接报错。同目录同时存在 `structured_content.json` / `*_structured_content.json` 与 `middle_json.json` / `*_middle*.json` 时自动优先 Structured Content。
 
 页必须按原始 page_idx 递增且唯一，块按输入顺序处理，绝不按类型或 bbox 重排。空白页仍计数。`metadata.document.page_count` 可能为全本页数，实际选择范围看 pages 与 is_full_document。
 
@@ -18,17 +18,17 @@ manifest 标识文档 `source_id`；块、标题与资源通过 `block_id` 关�
 | equations.json | 公式正文与图片来源 |
 | reading.md | 按源顺序的阅读视图、来源标记和图片链接 |
 
-图像路径还会从正文 HTML img src / Markdown 图片引用中收集。本地引用必须存在且位于输入根目录；外部 URL 保留并记录，不自动下载。引用路径包含空格时，阅读视图用 URL 编码的相对路径。对于纯 MiddleJson 且 SDK 序列化已省略图像素材的输入，脚本不能恢复不存在的图片；优先使用完整 ZIP。
+图像路径还会从正文 HTML img src / Markdown 图片引用中收集。本地引用必须存在且位于输入根目录；外部 URL 保留并记录，不自动下载。引用路径包含空格时，阅读视图用 URL 编码的相对路径。对于独立 PDF `middle_json.json`（MinerU 4 `ParseResult.to_dict()` 会省略 PDF 的 `image_base64`），若视觉块或无文本公式块缺少图片素材，`manifest.json` 会发出 warnings 告警；优先使用 `mineru-kit parse --format zip` 或 `ParseResult.save()` 生成的完整 ZIP。
 
 标题规则是辅助推断，不是原文真值：编号章节优先；点分数字用编号深度；非编号标题按 level 或保守默认层级。所有推断依据写入 headings，非编号标题产生人工核验提示。完整数据保留，后续可重建树。
 
-PDF、DOCX、PPTX 统一通过新版结构读取；文档类型不保证标题推断准确，仍按实际来源确认标题、图像及专属内容。
+PDF、DOCX、PPTX 以及 EPUB、HTML、OFD、XLSX/CSV/TSV、OpenDocument 等 MinerU 4 支持格式均统一通过新版结构读取；文档类型不保证标题推断准确，仍按实际来源确认标题、图像及专属内容。
 
 ## 按小节准备生成输入
 
-`prepare_sections.py --pack <existing-pack> --start <block-id> --end <exclusive-block-id> --out <new-dir>` 仅读取现有包，不改源文件、不重新解析PDF。省略 end 表示到文档末尾。边界必须存在且按源顺序；输出目录必须为空或不存在。脚本沿源块遍历，不依页眉切节。
+`prepare_sections.py --pack <existing-pack> --start <block-id> --end <exclusive-block-id> --out <new-dir>` 仅读取现有包，不改源文件、不重新解析原文档。省略 end 表示到文档末尾。边界必须存在且按源顺序；默认要求输出目录为空或不存在，需要重跑覆盖时传 `--overwrite`。脚本沿源块遍历，不依页眉切节。
 
-- `sections.json`：格式 `mineru4-section-pack/1`；含来源包相对路径、首尾边界、sections（标题/层级/父级/祖先/块列表/页号/文件）、expected、excluded、corrections、issues。expected 的 type 为供料使用的类型，raw_type 保留原类型；旧包只有 type 时仍可检查。
+- `sections.json`：格式 `mineru4-section-pack/1`；含来源包相对路径、首尾边界、sections（标题/层级/父级/祖先/块列表/页号/文件）、expected（若源块带 `continues_prev: true` 则一并保留）、excluded、corrections、issues。expected 的 type 为供料使用的类型，raw_type 保留原类型；旧包只有 type 时仍可检查。
 - `sections/001.md` 等：按源顺序的连续语义段，保留内容、资源、图注、脚注及 `<!-- block_id=... -->`。文件编号为本次范围中的有序编号，不作为跨范围身份；稳定身份始终是 block_id。
 - `resources.json`：每个源资源块一条记录，包含 type、raw_type、公式文本与相关资产、section_title、display_label、context_before/after。邻近上下文只取当前连续小节中的正文，不跨界猜测。相似资源不会自动合并；跨页归属需读者或代理判断。
 
@@ -42,13 +42,13 @@ PDF、DOCX、PPTX 统一通过新版结构读取；文档类型不保证标题�
 
 ## 输出标记与覆盖报告
 
-内部核对稿在来源内容前保留规范标记 `<!-- block_id=完整编号 -->`；下一标记之前的内容为其直接区域。恢复自然段、列表、表格或跨页续段时可连续放置多个标记，共享后续材料；严格模式需要已对照来源的合并记录，标记边界不决定阅读排版。新增解释不另造来源编号。最终阅读稿通过 `package_notes.py --reader-copy` 移除独立行的内部来源标记，必要来源定位使用页码或章节引用；核对稿与报告另存。
+内部核对稿在来源内容前保留规范标记 `<!-- block_id=完整编号 -->`；下一标记之前的内容为其直接区域。恢复自然段、列表、表格或跨页续段时可连续放置多个标记，共享后续材料；同节内相邻段落（含仅被移动浮动图片隔开的续段）和相邻同类资源块的合并会自动放行，无需手工写合并审批记录。新增解释不另造来源编号。最终阅读稿通过 `package_notes.py --reader-copy` 移除独立行的内部来源标记，必要来源定位使用页码或章节引用；核对稿与报告另存。
 
-`check_note_coverage.py --sections <section-pack> --notes <explicit-md-paths> --strict --report <json>` 按参数中的笔记阅读顺序检查，报告 missing、needs_review、broken_links、out_of_scope、duplicate_markers、source_order_issues、empty_direct_bodies、adjacent_merges、asset_matches 及 resource_anomalies。仅传实际笔记，不传 README/覆盖记录。缺项、需复读、坏链接或越界返回非零；严格模式另对重复、乱序及未确认空段返回非零，check_passed 只对应本次机械检查。旧调用省略 `--strict` 时保留宽松行为，后三种异常仍显示但不独立改变退出码。
+`check_note_coverage.py --sections <section-pack> --notes <explicit-md-paths> --strict --report <json>` 按参数中的笔记阅读顺序检查，报告 missing、needs_review、broken_links、out_of_scope、duplicate_markers、source_order_issues、same_section_image_moves、empty_direct_bodies、adjacent_merges、asset_matches 及 resource_anomalies。仅传实际笔记，不传 README/覆盖记录。缺内容/缺资源（`missing`）、坏链接（`broken_links`）或越界（`out_of_scope`）始终返回非零；`--strict` 另对重复标记、跨节/正文乱序以及非法空直接区域（如删去正文仅剩图片或跨类型混并）返回非零。翻译表头、改写表格/公式排版或 OCR 修正只要保留了非空实际材料，会记入 `needs_review` 作为复读提醒，**不阻断退出码**；同节内移动图片/图表（`image`/`chart`）记入 `same_section_image_moves`，**不阻断退出码**。
 
-可选 `--layout-review` 使用来源绑定的 `mineru4-layout-review/1`，包含具有 reason/evidence 的明确合并组和精确读序排列；不能以一条笼统的“已复核”豁免整章。例外结构与限制见交付指南。结构检查支持常见行内 Markdown 链接和 HTML img，不覆盖任意扩展语法或文件内锚点；打包工具另处理 HTML a 链接，其他引用仍需实际核对。
+可选 `--layout-review`（`mineru4-layout-review/1`）仅用于少数非例行例外（如跨节调序或跨类型合并）。结构检查支持常见行内 Markdown 链接和 HTML img；打包工具另支持引用式 Markdown 链接/图片定义、HTML a 链接及相对路径反斜杠规范化。
 
-公式识别支持 `$$...$$` 和 `\[...\]`，代码支持三反引号围栏，表格支持常见 Markdown/HTML。支持匹配源截图及与源图 SHA-256 相同的副本、保留的完整公式/代码/表格；表达形式变化则需复读，不做数学等价证明。asset_matches 记录来源/笔记路径、摘要与匹配方法，原资源索引无须改成副本路径。机械检查不验证翻译忠实度、解题正确性或图像视觉效果，无法代替小节复读。
+公式识别支持非空 `$$...$$` 和 `\[...\]`，代码支持非空三反引号/波浪号围栏，表格支持含表头与分隔行的 Markdown 表格或含行的 HTML 表格。支持匹配源截图及与源图 SHA-256 相同的副本、保留的完整公式/代码/表格；表达形式变化记入 `needs_review` 供复读，不因翻译表头或合理改写直接失败。asset_matches 记录来源/笔记路径、摘要与匹配方法。机械检查用于定位遗漏与坏链接，仍需结合小节复读确认译文与讲解质量。
 
 ## 便携目录与工作快照
 

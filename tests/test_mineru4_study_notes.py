@@ -13,9 +13,12 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import check_note_coverage as cov
+import checkpoint_notes as ckpt
+import embed_screenshots as emb
 import extract_document as ext
 import package_notes as pkg
 import prepare_sections as prep
+import render_slides as rslides
 
 PNG_1X1 = (
     b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
@@ -524,6 +527,108 @@ class UpstreamCompatAndPackagingTests(unittest.TestCase):
             pkg.package([note], out_dir, manifest, archive=zip_path, sections=sec_dir, reader_copy=True, overwrite=False)
         result2 = pkg.package([note], out_dir, manifest, archive=zip_path, sections=sec_dir, reader_copy=True, overwrite=True)
         self.assertEqual(result2['zip']['checked_local_links'], 2)
+
+    def test_checkpoint_lightweight_full_verify_and_overwrite(self):
+        _, _, sec_dir, notes_dir, blocks, res = make_fixture(self.root)
+        img1_md = res[blocks[2]['block_id']]['note_images'][0]['markdown']
+        note = notes_dir / 'ch1.md'
+        note.write_text(f'<!-- block_id={blocks[0]["block_id"]} -->\n# 第一章\n\n{img1_md}\n', encoding='utf-8')
+        prog = self.root / 'progress.json'
+        prog.write_text(json.dumps({
+            'next_block_id': blocks[1]['block_id'],
+            'pending_items': ['继续翻译第二段'],
+        }, ensure_ascii=False), encoding='utf-8')
+
+        # Lightweight checkpoint: no files/ directory copied, verify --current passes
+        ckpt_dir = self.root / 'ckpt'
+        created = ckpt.create(sec_dir, [note], prog, ckpt_dir, lightweight=True)
+        self.assertTrue(created['lightweight'])
+        self.assertFalse((ckpt_dir / 'files').exists())
+        v1 = ckpt.verify(ckpt_dir, current=True)
+        self.assertTrue(v1['hashes_match'])
+
+        # Overwrite with full checkpoint without overwrite fails; with overwrite succeeds
+        with self.assertRaises(ValueError):
+            ckpt.create(sec_dir, [note], prog, ckpt_dir, overwrite=False, lightweight=False)
+        created_full = ckpt.create(sec_dir, [note], prog, ckpt_dir, overwrite=True, lightweight=False)
+        self.assertFalse(created_full['lightweight'])
+        self.assertTrue((ckpt_dir / 'files').is_dir())
+        self.assertTrue(ckpt.verify(ckpt_dir, current=True)['hashes_match'])
+
+        # Editing the note causes verify --current to detect drift
+        note.write_text(note.read_text(encoding='utf-8') + '\n新改动\n', encoding='utf-8')
+        v2 = ckpt.verify(ckpt_dir, current=True)
+        self.assertFalse(v2['hashes_match'])
+        self.assertTrue(any(f['kind'] == 'current_work_changed_or_missing' for f in v2['failures']))
+
+    def test_render_pptx_text_extraction_and_embed_screenshots_overwrite(self):
+        _, pack_dir, _, _, _, _ = make_fixture(self.root)
+        pptx_path = self.root / 'deck.pptx'
+        with zipfile.ZipFile(pptx_path, 'w') as zf:
+            zf.writestr('ppt/slides/slide1.xml', (
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld><p:spTree><p:sp><p:txBody>'
+                '<a:p><a:r><a:t>第一页标题</a:t></a:r></a:p>'
+                '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+            ))
+            zf.writestr('ppt/slides/slide2.xml', (
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld><p:spTree><p:sp><p:txBody>'
+                '<a:p><a:r><a:t>第二页正文</a:t></a:r></a:p>'
+                '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+            ))
+        texts = rslides.extract_pptx_texts(pptx_path)
+        self.assertEqual(texts, ['第一页标题', '第二页正文'])
+
+        # Prepare mock rendered slide outputs matching pack_dir's 2 pages
+        shots = self.root / 'shots'
+        (shots / 'slides').mkdir(parents=True)
+        (shots / 'slides' / 'slide_001.png').write_bytes(PNG_1X1)
+        (shots / 'slides' / 'slide_002.png').write_bytes(PNG_1X1_ALT)
+        rows = [
+            {'page_idx': 0, 'slide_number': 1, 'path': 'slides/slide_001.png', 'width': 1, 'height': 1, 'text': texts[0]},
+            {'page_idx': 1, 'slide_number': 2, 'path': 'slides/slide_002.png', 'width': 1, 'height': 1, 'text': texts[1]},
+        ]
+        rslides.write_outputs(pptx_path, shots, 'abc123', 120, 'MockRenderer', rows)
+
+        preview_dir = self.root / 'preview'
+        count = emb.embed(pack_dir, shots, preview_dir)
+        self.assertEqual(count, 2)
+        self.assertTrue((preview_dir / 'notes.md').is_file())
+        with self.assertRaises(ValueError):
+            emb.embed(pack_dir, shots, preview_dir, overwrite=False)
+        self.assertEqual(emb.embed(pack_dir, shots, preview_dir, overwrite=True), 2)
+
+    def test_aside_text_preserved_and_mergeable_with_prose(self):
+        in_json = self.root / 'aside.json'
+        in_json.write_text(json.dumps({
+            'is_full_document': True,
+            'pages': [{
+                'page_idx': 0,
+                'blocks': [
+                    {'type': 'paragraph_title', 'level': 1, 'content': '1.1 边注测试'},
+                    {'type': 'text', 'content': '正文内容。'},
+                    {'type': 'aside_text', 'content': '边注补充说明。'},
+                ],
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        pack = self.root / 'aside_pack'
+        ext.extract(in_json, pack)
+        blocks = json.loads((pack / 'blocks.json').read_text(encoding='utf-8'))
+        sec = self.root / 'aside_sec'
+        prep.prepare(pack, sec, blocks[0]['block_id'], None)
+        note = self.root / 'aside_note.md'
+        note.write_text(
+            f'<!-- block_id={blocks[0]["block_id"]} -->\n## 1.1 边注测试\n\n'
+            f'<!-- block_id={blocks[1]["block_id"]} -->\n<!-- block_id={blocks[2]["block_id"]} -->\n'
+            '正文内容与边注说明合并呈现。\n',
+            encoding='utf-8',
+        )
+        rc, report = run_cov_cli(sec, note, strict=True)
+        self.assertEqual(rc, 0)
+        self.assertTrue(report['check_passed'])
 
 
 if __name__ == '__main__':

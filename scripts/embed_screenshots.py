@@ -4,13 +4,18 @@ import html
 import json
 import os
 from pathlib import Path
+import shutil
 from urllib.parse import quote
 
 
-def embed(pack, screenshots, out):
+def embed(pack, screenshots, out, overwrite=False):
     pack, screenshots, out = Path(pack).resolve(), Path(screenshots).resolve(), Path(out).resolve()
     if out.exists() and any(out.iterdir()):
-        raise ValueError('Output must be empty')
+        if not overwrite:
+            raise ValueError('Output must be empty (or pass --overwrite)')
+        if any(out == p or p.is_relative_to(out) or out.is_relative_to(p) for p in (pack, screenshots)):
+            raise ValueError('Refusing to overwrite a directory overlapping pack or screenshots')
+        shutil.rmtree(out)
     manifest = json.loads((pack / 'manifest.json').read_text(encoding='utf-8'))
     blocks = json.loads((pack / 'blocks.json').read_text(encoding='utf-8'))
     slides = json.loads((screenshots / 'slides.json').read_text(encoding='utf-8'))
@@ -61,5 +66,6 @@ if __name__ == '__main__':
     parser.add_argument('--pack', required=True)
     parser.add_argument('--screenshots', required=True)
     parser.add_argument('--out', required=True)
+    parser.add_argument('--overwrite', action='store_true', help='Replace an existing output directory')
     args = parser.parse_args()
-    print('Embedded pages:', embed(args.pack, args.screenshots, args.out))
+    print('Embedded pages:', embed(args.pack, args.screenshots, args.out, overwrite=args.overwrite))

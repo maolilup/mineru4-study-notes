@@ -75,16 +75,19 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
     if lo >= hi:
         raise ValueError('Start must precede exclusive end')
     overrides = overrides or {}
-    valid_overrides = ('heading', 'running_header', 'decorative', 'noise')
+    valid_overrides = ('heading', 'running_header', 'decorative', 'noise', 'slide_covered')
     if any(k not in ids or v not in valid_overrides for k, v in overrides.items()):
-        raise ValueError('Overrides must map known block IDs to heading, running_header, decorative, or noise')
+        raise ValueError('Overrides must map known block IDs to heading, running_header, decorative, noise, or slide_covered')
+    block_by_id = {b['block_id']: b for b in blocks}
+    if any(v == 'slide_covered' and block_by_id[k]['type'] not in RESOURCES for k, v in overrides.items()):
+        raise ValueError('slide_covered override applies only to resource blocks (image, chart, equation, code, table)')
     resource_overrides = {} if resource_overrides is None else resource_overrides
     selected = {b['block_id']: b for b in blocks[lo:hi]}
     if not isinstance(resource_overrides, dict):
         raise ValueError('Resource overrides must be an object keyed by block ID')
     for bid, item in resource_overrides.items():
         if (bid not in selected or selected[bid]['type'] in TITLES | NOISE
-                or overrides.get(bid) in ('running_header', 'decorative', 'noise')
+                or overrides.get(bid) in ('running_header', 'decorative', 'noise', 'slide_covered')
                 or not isinstance(item, dict) or not isinstance(item.get('type'), str) or item['type'] not in RESOURCES
                 or any(not isinstance(item.get(k), str) or not item[k].strip() for k in ('reason', 'evidence'))):
             raise ValueError('Resource override requires an in-range content ID, valid resource type, reason and evidence')
@@ -99,7 +102,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
         bid, kind, content = b['block_id'], b['type'], b.get('content', '')
         disposition = 'noise' if kind in NOISE else 'content'
         override_val = overrides.get(bid)
-        if override_val in ('decorative', 'noise'):
+        if override_val in ('decorative', 'noise', 'slide_covered'):
             disposition = override_val
             corrections.append({'block_id': bid, 'action': disposition, 'basis': 'override'})
         elif kind not in TITLES and override_val == 'running_header':
@@ -135,7 +138,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
     for b in chosen:
         bid = b['block_id']
         ancestry, disposition = states[bid]
-        if disposition in ('noise', 'running_header', 'decorative'):
+        if disposition in ('noise', 'running_header', 'decorative', 'slide_covered'):
             excluded.append({'block_id': bid, 'reason': disposition})
             continue
         owner = ancestry[-1] if ancestry else None
@@ -167,7 +170,7 @@ def prepare(pack, out, start, end=None, overrides=None, notes_dir=None, resource
                            'detail': 'Preserved at source position; page-level attribution, not inferred semantic owner'})
 
     # Only flag adjacent retained code regions crossing pages, not every code example.
-    retained = [b for b in chosen if states[b['block_id']][1] not in ('noise', 'running_header', 'decorative')]
+    retained = [b for b in chosen if states[b['block_id']][1] not in ('noise', 'running_header', 'decorative', 'slide_covered')]
     for left, right in zip(retained, retained[1:]):
         left_kind = resource_overrides.get(left['block_id'], {}).get('type', left['type'])
         right_kind = resource_overrides.get(right['block_id'], {}).get('type', right['type'])
@@ -254,7 +257,7 @@ if __name__ == '__main__':
     parser.add_argument('--out', required=True)
     parser.add_argument('--start', required=True, help='Full source block ID, inclusive')
     parser.add_argument('--end', help='Full source block ID, exclusive; omit for document end')
-    parser.add_argument('--overrides', help='JSON mapping block IDs to heading, running_header, decorative, or noise')
+    parser.add_argument('--overrides', help='JSON mapping block IDs to heading, running_header, decorative, noise, or slide_covered')
     parser.add_argument('--resource-overrides', help='JSON mapping content IDs to reviewed type/reason/evidence')
     parser.add_argument('--notes-dir', help='Final Markdown directory; add ready-to-copy image references to resources.json')
     parser.add_argument('--overwrite', action='store_true', help='Replace an existing output directory')

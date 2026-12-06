@@ -41,10 +41,11 @@ python <skill-dir>/scripts/prepare_sections.py --pack <pack-dir> --start <start-
 ```
 
 - 生成 `sections.json`（格式 `mineru4-section-pack/1`，保留源块的 `continues_prev` 续段标记）、`sections/001.md` 等有序供料文件，以及 `resources.json`（传 `--notes-dir` 时自动为每条资源计算相对写作目录的 `note_images[].markdown`）。
-- **页眉去重与噪声/装饰图排除（`--overrides`）**：重复标题仅在同时满足“已出现、当前祖先、位于页顶 `bbox[1] < 0.10`、存在同名 `header` 块”时自动归为 `running_header`；其余重复标题保留并提示 `ambiguous_title`。可传 `--overrides` JSON（`{"<block_id>": "heading" | "running_header" | "decorative" | "noise"}`）显式修正：
+- **页眉去重与噪声/装饰图/截图已覆盖资源排除（`--overrides`）**：重复标题仅在同时满足“已出现、当前祖先、位于页顶 `bbox[1] < 0.10`、存在同名 `header` 块”时自动归为 `running_header`；其余重复标题保留并提示 `ambiguous_title`。可传 `--overrides` JSON（`{"<block_id>": "heading" | "running_header" | "decorative" | "noise" | "slide_covered"}`）显式修正：
   - `heading` / `running_header`：强制认定为小节标题或重复页眉（后者可用于标题块与普通文本行）；
-  - `decorative`：纯装饰图标、校徽、问号小人、重复标题/人名切块、箭头碎片等无关图片块，排除后不计入 `expected` 与 `resources.json`；
-  - `noise`：封面/页眉中的学校、主讲人姓名、班级代码、教学软件版本提示（如雨课堂提示）等无关文本或封面标题，排除后不进入正文也不触发覆盖检查缺漏。
+  - `decorative`：纯装饰图标、校徽、问号小人、重复标题/人名切块、箭头碎片、损坏的 `wmf-emf` SVG 等无关图片块，排除后不计入 `expected` 与 `resources.json`；
+  - `noise`：封面/页眉中的学校、主讲人姓名、班级代码、教学软件版本提示（如雨课堂提示）等无关文本或封面标题，排除后不进入正文也不触发覆盖检查缺漏；
+  - `slide_covered`：**仅限资源块**（`image` / `chart` / `equation` / `code` / `table`，禁止用于 `text` 等正文块），专用于 PPTX 整页截图模式下“已由本节嵌入的整页 PNG 清晰完整呈现、无需在正文重复贴切片图或重复抄表”的局部资源块，排除原因在 `sections.json` 的 `excluded` 中留痕可查。
 - **资源异常与 `--resource-overrides`**：`sections.json` 的 `issues` 会提示表注/类型冲突、公式混代码语法、无围栏代码、跨页相邻代码及空资源。回看原页后可传 `--resource-overrides` JSON 修正供料分类（目标限于 `image`/`chart`/`equation`/`code`/`table`，每项提供 `type`、`reason`、`evidence`；不可与已排除的 `running_header`/`decorative`/`noise` 块冲突）。
 
 ---
@@ -65,10 +66,10 @@ python <skill-dir>/scripts/check_note_coverage.py --sections <section-pack> --no
 
 ### 自动放行项（不阻断退出码）
 - **翻译表头 / 合理改写排版**：表格、公式、代码只要保留了非空实际材料，差异记入 `needs_review` 供复读核对，不导致检查失败。
-- **同节相邻段落或同类资源合并**：连续放置多个相邻正文块标记（含中间仅隔着移动图片的续段）共享正文，或相邻同类 `code`/`table`/`equation` 块合并，自动记为 `adjacent_merges`（`mode: "auto_adjacent"`）。
+- **同节相邻段落或同类资源合并**：连续放置多个相邻正文块标记（含中间仅隔着移动图片的续段）共享正文，或相邻同类 `code`/`table`/`equation` 块合并，自动记为 `adjacent_merges`（`mode: "auto_adjacent"`）。注意标题块（`title`/`paragraph_title`）与正文块（`text`/`list`）不可无内容叠放合并：应将标题块 `block_id` 放在 `###`/`####` 标题行上方（由标题充当其内容），将正文块 `block_id` 放在标题行下方、解释段落上方。
 - **同一节内移动图片/图表**：`image`/`chart` 块在本节标题之后的任意步骤间移动，自动记入 `same_section_image_moves`。
 
-仅在确需**跨节调序**或**跨类型合并**时，才按需传 `--layout-review`（`mineru4-layout-review/1`，含 `source_id` 及带 `reason`/`evidence` 的 `merged_blocks` 或 `order_adjustments`）。
+仅在确需**跨节调序**（例如把 PPT 原片夹在中间页的随堂测验块后移至所属 `###` 节尾与外部题库归拢）或**跨类型合并**时，才按需传 `--layout-review`（`mineru4-layout-review/1`，含 `source_id` 及带 `reason`/`evidence` 的 `merged_blocks` 或 `order_adjustments`）。
 
 ---
 
@@ -133,6 +134,6 @@ python <skill-dir>/scripts/embed_screenshots.py --pack <source-pack> --screensho
 
 机械脚本只负责发现缺项、坏链接与结构异常，最终交付仍需区分并确认四件事（工作记录留在工作目录，不写入成品正文）：
 1. **结构覆盖**：定稿核对稿已过 `check_note_coverage.py --strict`，阅读稿由其经 `--reader-copy` 生成且无残留内部标记。
-2. **资源与视觉洁净**：核查报告中的 `needs_review`、`resource_anomalies` 与本地/ZIP 图片引用；确认已过滤无关机构/主讲人/教学软件提示与装饰图标，无空格对齐的 ASCII 字符画，无浏览器无法渲染的 MinerU `wmf-emf` 包装 `.svg`，PPTX 来源各知识点均已嵌入对应整页截图（文字在前、截图在后），PDF 缺切的矢量原图已收回，题目未塞进表格，标题与提示无 `（伴读总结）` 等多余括号元标签。
+2. **资源与视觉洁净**：核查报告中的 `needs_review`、`resource_anomalies` 与本地/ZIP 图片引用；确认已过滤无关机构/主讲人/教学软件提示与装饰图标，无空格对齐的 ASCII 字符画，无浏览器无法渲染的 MinerU `wmf-emf` 包装 `.svg`，无残留原始 HTML `<table>` 标签；每个含配图的 `###`/`####` 均严格封闭为“标题 → 解释文字（指代‘下图’） → 配图”（无同标题下文图夹心交替、无零正文直接贴图、无描红框与重复抄表），题目已挂在所属 `###` 节尾且未塞进表格，正文无 AI 自问自答、生硬类比、内部定档词及 `（伴读总结）` 等括号元标签。
 3. **来源复读**：对照原小节确认条件、例子、公式、代码与脚注未漏译或失真（仅抽查时如实标出抽查范围）。
 4. **讲解复读**：按选定档位通读核心知识点，确认图文在推理步骤中有效衔接、决定结果的中间过程与原文结论连通。

@@ -777,6 +777,57 @@ class UpstreamCompatAndPackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rpdf.render_pages(fake_pdf, '1', self.root, overwrite=True)
 
+    def test_slide_covered_override_excludes_resource_blocks_but_rejects_prose(self):
+        in_json = self.root / 'pptx_slide.json'
+        (self.root / 'frag.png').write_bytes(PNG_1X1)
+        in_json.write_text(json.dumps({
+            'is_full_document': True,
+            'pages': [{
+                'page_idx': 0,
+                'blocks': [
+                    {'type': 'paragraph_title', 'level': 1, 'content': '1.4 Protocol 字段'},
+                    {'type': 'text', 'content': 'Protocol字段标识封装的协议数据类型。'},
+                    {'type': 'image', 'content': '', 'image_source': 'frag.png'},
+                    {'type': 'table', 'content': '<table><tr><th>字段值</th><th>协议</th></tr><tr><td>0x0021</td><td>IP</td></tr></table>'},
+                ],
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        pack = self.root / 'pptx_pack'
+        ext.extract(in_json, pack)
+        blocks = json.loads((pack / 'blocks.json').read_text(encoding='utf-8'))
+        sec = self.root / 'pptx_sec'
+        notes_dir = self.root / 'pptx_notes'
+        notes_dir.mkdir()
+        slide_png = self.root / 'slide_016.png'
+        slide_png.write_bytes(PNG_1X1_ALT)
+
+        # Prose blocks must NOT be excluded via slide_covered
+        with self.assertRaises(ValueError):
+            prep.prepare(pack, sec, blocks[0]['block_id'], None,
+                         overrides={blocks[1]['block_id']: 'slide_covered'}, notes_dir=notes_dir)
+
+        # Resource blocks (fragment image + raw HTML table already visible in full slide PNG) pass cleanly
+        overrides = {
+            blocks[2]['block_id']: 'slide_covered',
+            blocks[3]['block_id']: 'slide_covered',
+        }
+        sec_data = prep.prepare(pack, sec, blocks[0]['block_id'], None, overrides=overrides, notes_dir=notes_dir)
+        self.assertEqual(
+            [(x['block_id'], x['reason']) for x in sec_data['excluded']],
+            [(blocks[2]['block_id'], 'slide_covered'), (blocks[3]['block_id'], 'slide_covered')],
+        )
+        note = notes_dir / 'ch3.md'
+        note.write_text(
+            f'<!-- block_id={blocks[0]["block_id"]} -->\n#### Protocol 字段\n\n'
+            f'<!-- block_id={blocks[1]["block_id"]} -->\n'
+            'Protocol 字段用于多路复用，下图取值按十六进制号段划分。\n\n'
+            '![Slide 16: Protocol字段与常见取值](../slide_016.png)\n',
+            encoding='utf-8',
+        )
+        report = cov.check(sec, [note], strict=True)
+        self.assertTrue(report['check_passed'], json.dumps(report, ensure_ascii=False))
+        self.assertEqual(report['missing'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

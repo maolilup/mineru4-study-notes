@@ -124,8 +124,8 @@ python <skill-dir>/scripts/render_slides.py --src <deck.pptx> --out <work/screen
 python <skill-dir>/scripts/embed_screenshots.py --pack <source-pack> --screenshots <work/screenshots/deck> --out <work/preview> [--overwrite]
 ```
 
-- `render_slides.py` 默认 `--backend auto`：Windows 且装有 `pywin32` + PowerPoint 时用 PowerPoint COM，否则自动回退到 LibreOffice（`soffice`）+ `pypdfium2` / PyMuPDF / `pdftoppm`，并直接从 PPTX XML 提取每页文字。
-- `embed_screenshots.py` 按原始零基 `page_idx` 关联同一课件的提取包与截图，生成材料预览（`notes.md`/`notes.html`/`mapping.json`），仅用于核对，不是最终学习笔记。
+- `render_slides.py` 默认 `--backend auto`：Windows 且装有 `pywin32` + PowerPoint 时用 PowerPoint COM，否则自动回退到 LibreOffice（`soffice`）+ `pypdfium2` / PyMuPDF / `pdftoppm`，并直接从 PPTX XML 提取每页文字。**处理 PPTX 课件来源时，必须在写正文前运行本脚本导出整页 PNG**，并在对应 `###`/`####` 知识点正文后嵌入相对路径（后续 `package_notes.py` 会自动将其拷贝进交付目录的 `images/`）。
+- `embed_screenshots.py` 按原始零基 `page_idx` 关联同一课件的提取包与截图，生成材料预览（`notes.md`/`notes.html`/`mapping.json`），用于逐页核对定位，不可替代最终学习笔记。
 
 ---
 
@@ -133,6 +133,6 @@ python <skill-dir>/scripts/embed_screenshots.py --pack <source-pack> --screensho
 
 机械脚本只负责发现缺项、坏链接与结构异常，最终交付仍需区分并确认四件事（工作记录留在工作目录，不写入成品正文）：
 1. **结构覆盖**：定稿核对稿已过 `check_note_coverage.py --strict`，阅读稿由其经 `--reader-copy` 生成且无残留内部标记。
-2. **资源与视觉洁净**：核查报告中的 `needs_review`、`resource_anomalies` 与本地/ZIP 图片引用；确认已过滤无关机构/主讲人/教学软件提示与装饰图标，无空格对齐的 ASCII 字符画，缺切的矢量原图已收回，标题与提示无 `（伴读总结）` 等多余括号元标签。
+2. **资源与视觉洁净**：核查报告中的 `needs_review`、`resource_anomalies` 与本地/ZIP 图片引用；确认已过滤无关机构/主讲人/教学软件提示与装饰图标，无空格对齐的 ASCII 字符画，PPTX 来源各知识点均已嵌入对应整页截图（文字在前、截图在后），PDF 缺切的矢量原图已收回，题目未塞进表格，标题与提示无 `（伴读总结）` 等多余括号元标签。
 3. **来源复读**：对照原小节确认条件、例子、公式、代码与脚注未漏译或失真（仅抽查时如实标出抽查范围）。
 4. **讲解复读**：按选定档位通读核心知识点，确认图文在推理步骤中有效衔接、决定结果的中间过程与原文结论连通。

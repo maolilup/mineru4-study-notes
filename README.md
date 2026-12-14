@@ -9,6 +9,7 @@
 ## 特性
 
 - **完整翻译与知识重组**：英文材料完整译为中文，代码、公式与专有术语保持原样；将 MinerU 解析拆散的跨页段落、列表与表格还原为连续的章节和阅读单元。
+- **[文科教材与随堂选题](references/humanities.md)**。正文先讲清概念与原理，教材关键原句和整页图随文对照。随堂题分散到各节，精选时以覆盖全部知识点的最少题数为准，题量大时另附章末完整题库。
 - **按基础调整讲解深度**：写作前从当前材料中选取 1–3 道短题（基础 / 中档 / 高档）评估熟悉程度，再按初级、中级或高级路径展开；也可直接要求跳过提问。
 - **图文整理与原图收回**：图片嵌入对应推理步骤，默认过滤无关封面署名、教学平台提示与纯装饰图标；MinerU 漏切的 PDF 矢量流程图或时序图可通过脚本按页裁剪收回原图，不使用易错位的 ASCII 字符画。
 - **结构检查与便携交付**：脚本核对内容、公式、表格、代码与本地链接是否遗漏；交付时自动剥离内部追踪标记，将正文引用的图片整理到旁置 `images/`（可选打包为 ZIP），长文档支持轻量断点续写。
@@ -42,6 +43,7 @@ git clone https://github.com/maolilup/mineru4-study-notes.git "$env:USERPROFILE\
 
 - **英文教材**：`使用 mineru4-study-notes，将这份 MinerU 4 ZIP 的第 1–3 章整理为中文学习笔记，按章输出，保留原例题、公式、代码与图片。`
 - **课程课件**：`使用 mineru4-study-notes，整理这份操作系统课件第 1 章。跳过提问，按初级路径写，重点讲清批处理与并发机制，最后打包为 ZIP。`
+- **文科教材**：`按教材和题库写马原第一章。讲清矛盾双方的关系，用同一材料区分主要矛盾和矛盾的主要方面。教材原句与整页图随文放，随堂用最少的原题覆盖全部知识点，完整题库放章末。`
 - **技术文档**：`使用 mineru4-study-notes，伴读指定小节。我熟悉 Python 但不了解并发，重点分析示例代码的执行顺序，并补充两道带解析的辨析题。`
 
 ## 输出结构
@@ -67,6 +69,7 @@ git clone https://github.com/maolilup/mineru4-study-notes.git "$env:USERPROFILE\
 | `scripts/prepare_sections.py` | 按范围切分小节供料，支持 `--overrides` 排除页眉、装饰图与噪声 |
 | `scripts/render_pdf_pages.py` | 按页渲染并可选裁剪本地 PDF 为 PNG，收回 MinerU 漏切的矢量图与时序图 |
 | `scripts/check_note_coverage.py` | 检查漏内容、漏资源与坏链接；自动放行表头翻译、同节合并与同节移图 |
+| `scripts/select_questions.py` | 按人工核实的题目与知识点对应关系求最少题数，列出未覆盖项，见[输入示例](references/humanities.md) |
 | `scripts/package_notes.py` | 移除内部追踪标记、整理旁置 `images/` 并校验打包 ZIP |
 | `scripts/checkpoint_notes.py` | 保存与校验断点进度及文件哈希（支持 `--lightweight` 轻量模式） |
 | `scripts/render_slides.py` | 导出 PPT 整页截图（支持 Windows PowerPoint COM 或跨平台 LibreOffice） |
